@@ -425,6 +425,18 @@ impl<'g> Kernel<'g> {
                 let rigid = Rc::new(V::Neutral { head: binder.clone(), args: Vec::new() });
                 let body_t = self.quote(&self.eval(&env.extend(binder, rigid), body), scope, display);
                 scope.pop();
+                // Eta-reduce in comparison mode: `\x. f x` is the same value
+                // as `f` when the fresh binder occurs exactly once, as the
+                // direct argument. Display mode keeps the lambda visible.
+                if !display {
+                    if let Term::App(f, a) = &body_t {
+                        if let Term::Var(x) = &**a {
+                            if *x == name && !occurs(&name, f) {
+                                return (**f).clone();
+                            }
+                        }
+                    }
+                }
                 Term::Lambda { binder: name, annot: None, body: Box::new(body_t) }
             }
 
@@ -685,6 +697,13 @@ pub fn elaborate(
             let v = k.eval(&Env::default(), &term);
             Ok(format!("eval {} : {}  ≡  {}", term, k.disp(&ty), k.nf(&v)))
         }
+
+        Stmt::Check { term, ty } => {
+            let k = Kernel::new(g);
+            let tyv = k.eval(&Env::default(), &ty);
+            k.check(&Ctx::new(), &term, &tyv)?;
+            Ok(format!("check {} : {}", term, ty))
+        }
     }
 }
 
@@ -741,6 +760,11 @@ fn fresh_name(scope: &[(String, String)], binder: &str, display: bool) -> String
         }
         name
     } else {
-        format!("{}#{}", binder, scope.len())
+        // Depth-only canonical name: independent of the binder's spelling, so
+        // structural equality of quoted terms is exactly alpha-equality.
+        // (`n#3` keyed on the binder name would make `\n. f n` and `\x. f x`
+        // compare unequal.) The leading `#` cannot collide with any
+        // identifier, which the occurrence check below relies on.
+        format!("#{}", scope.len())
     }
 }

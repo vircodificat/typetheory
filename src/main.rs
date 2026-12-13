@@ -23,6 +23,7 @@ fn stmt_header(stmt: &Stmt) -> String {
             rhs
         ),
         Stmt::Eval { term } => format!("eval {term}"),
+        Stmt::Check { term, ty } => format!("check {term} : {ty}"),
         Stmt::Definition { name, ty, value } => format!("let {name} : {ty} := {value}"),
     }
 }

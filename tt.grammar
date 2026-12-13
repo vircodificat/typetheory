@@ -4,6 +4,7 @@ Stmt :=
       Axiom
     | Rule;
     | Eval;
+    | Check;
     | Definition;
 
 Axiom :=
@@ -14,6 +15,9 @@ Rule :=
 
 Eval :=
     "eval" Ident ";";
+
+Check :=
+    "check" Term Annot ";";
 
 Definition :=
     "let" Ident Annot ":=" Term ";";
@@ -50,6 +54,7 @@ TermAtom :=
 token Ident
 token "Type"
 token "eval"
+token "check"
 token "let"
 token "in"
 token "rule"

@@ -39,6 +39,7 @@ extern {
     enum Token {
         "axiom"  => Token::Axiom,
         "eval"   => Token::Eval,
+        "check"  => Token::Check,
         "forall" => Token::Forall,
         "exists" => Token::Exists,
         "let"    => Token::Let,
@@ -77,6 +78,10 @@ Stmt: Stmt = {
     // Term so `eval plus one two;` works (example.tt uses that form).
     "eval" <term:Term> ";" =>
         Stmt::Eval { term },
+
+    // `check term : ty;` — typecheck term against ty without evaluating it.
+    "check" <term:Term> <ty:TermAnnot> ";" =>
+        Stmt::Check { term, ty },
 
     "let" <name:Ident> <ty:TermAnnot> ":=" <value:Term> ";" =>
         Stmt::Definition { name, ty, value },

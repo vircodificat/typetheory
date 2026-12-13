@@ -21,6 +21,8 @@ pub enum Token {
     Rule,
     #[token("eval")]
     Eval,
+    #[token("check")]
+    Check,
     #[token("Type")]
     Type,
     #[token(":=")]
@@ -67,6 +69,7 @@ impl std::fmt::Display for Token {
             Token::In => f.write_str("in"),
             Token::Rule => f.write_str("rule"),
             Token::Eval => f.write_str("eval"),
+            Token::Check => f.write_str("check"),
             Token::Type => f.write_str("Type"),
             Token::Assign => f.write_str(":="),
             Token::Arrow => f.write_str("->"),

@@ -8,7 +8,7 @@ axiom zero : Nat;
 axiom succ : Nat -> Nat;
 axiom rec  : forall A : Type. A -> (A -> A) -> Nat -> A;
 rule  rec ?A ?z ?s zero     := z;
-rule  rec ?A ?z ?s (succ ?n) := succ (rec A z s n);
+rule  rec ?A ?z ?s (succ ?n) := s (rec A z s n);
 
 axiom Eq   : forall A : Type. forall a : A. forall b : A. Type;
 axiom refl : forall A : Type. forall a : A : Eq A a a;
@@ -35,3 +35,23 @@ let one_plus_two_is_three : Eq Nat (plus one two) three :=
     refl Nat (plus one two);
 
 eval plus one two;
+
+eval plus three two;
+eval plus two three;
+
+let mult : Nat -> Nat -> Nat :=
+    \m. \n. rec Nat zero (\k. plus n k) m;
+
+eval mult two three;
+
+check (\x : Nat. x) : Nat -> Nat;
+
+check plus one two : Nat;
+check refl Nat (plus one two) : Eq Nat (plus one two) three;
+
+let foo : Nat -> Nat := plus zero;
+let bar : Nat -> Nat := \x : Nat. plus zero x;
+
+check refl (Nat -> Nat) foo : Eq (Nat -> Nat) foo bar;
+
+check refl (Nat -> Nat) succ : Eq (Nat -> Nat) succ (\x : Nat. succ x);

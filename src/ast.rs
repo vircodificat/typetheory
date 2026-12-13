@@ -13,6 +13,8 @@ pub enum Stmt {
     Rule { name: String, patterns: Vec<Term>, rhs: Term },
     /// `eval term;` — fully evaluate the term and print it.
     Eval { term: Term },
+    /// `check term : ty;` — typecheck the term against the annotated type.
+    Check { term: Term, ty: Term },
     Definition { name: String, ty: Term, value: Term },
 }
 
@@ -121,8 +123,8 @@ impl Stmt {
             Stmt::Axiom { name, .. }
             | Stmt::Rule { name, .. }
             | Stmt::Definition { name, .. } => name,
-            // An eval has no declared name.
-            Stmt::Eval { .. } => "",
+            // An eval or check has no declared name.
+            Stmt::Eval { .. } | Stmt::Check { .. } => "",
         }
     }
 }
