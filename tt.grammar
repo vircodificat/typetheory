@@ -2,10 +2,14 @@ Proof := Stmt*;
 
 Stmt :=
       Axiom
+    | Rule;
     | Definition;
 
 Axiom :=
     "axiom" Ident Annot ";";
+
+Rule :=
+    "rule" Ident Term ":=" Term ";";
 
 Definition :=
     "let" Ident Annot ":=" Term ";";
@@ -13,21 +17,37 @@ Definition :=
 Annot := (":" Term);
 
 Term :=
-    | "Type"
-    | "\" Ident Annot? "." Term
+      TermBinder
+    | TermArrow;
+
+TermBinder :=
+      "\" Ident Annot? "." Term
     | "let" Ident Annot? ":=" Term "in" Term
-    | Term ":" Term
-    | Term "=" Term
-    | Term Term
-    | "forall x Annot? "." Term
-    | "exists x Annot? "." Term
-    | "[" Term "." Term "]"
-    | "(" Term ")";
+    | "forall Ident Annot? "." Term
+    | "exists Ident Annot? "." Term;
+
+TermArrow :=
+      TermEqual "->" TermArrow
+    | TermEqual;
+
+TermEqual :=
+      TermApp
+    | TermApp "=" TermApp;
+
+TermApp := TermAtom+;
+
+TermAtom :=
+    | Ident
+    | "?" Ident
+    | "Type"
+    | "[" Term Annot? "," Term "]"
+    | "(" Term Annot? ")";
 
 token Ident
 token "Type"
 token "let"
 token "in"
+token "rule"
 token "="
 token ":="
 token ":"
@@ -38,3 +58,6 @@ token ")"
 token "["
 token "]"
 token ";"
+token ","
+token "?"
+token "->"

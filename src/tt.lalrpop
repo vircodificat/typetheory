@@ -1,0 +1,135 @@
+// LALRPOP translation of tt.grammar (the source of truth).
+//
+// Binding power, tightest to loosest:
+//   application (left-assoc)  >  "=" (non-assoc)  >  "->" (right-assoc)
+//
+// Binder forms (\, let-in, forall, exists) are only allowed as the root
+// of a Term; their bodies are full Terms, so they extend maximally to
+// the right. A binder or an ascription in any other position must be
+// parenthesized: `( t )`, `( t : T )`, `( \x. b )`.
+//
+// Note on `rule`: tt.grammar writes the LHS as `Ident Term`, but a literal
+// `Term` would mis-nest the spine (`A z s zero` becomes `((A z) s) zero`,
+// rooted at the pattern variable `A`). We therefore parse the LHS pattern
+// arguments as a spine of atoms after the head `Ident`, so the rule's head
+// constant stays applied to its patterns. Within a pattern, holes (`?x`)
+// bind; everything else is a constant that must match exactly.
+//
+// Note on holes: holes are always named (`"?" Ident`); there is no
+// anonymous `?` form. A `?` is always followed by exactly one `Ident`, so
+// there is no ambiguity with application (`f ?x` is `f` applied to the
+// hole `?x`; a bare `?` cannot occur).
+
+use crate::ast::{Stmt, Term};
+use crate::lexer::{LexicalError, Token};
+
+grammar;
+
+extern {
+    type Location = usize;
+    type Error = LexicalError;
+
+    enum Token {
+        "axiom"  => Token::Axiom,
+        "forall" => Token::Forall,
+        "exists" => Token::Exists,
+        "let"    => Token::Let,
+        "in"     => Token::In,
+        "rule"   => Token::Rule,
+        "Type"   => Token::Type,
+        ":="     => Token::Assign,
+        "->"     => Token::Arrow,
+        ":"      => Token::Colon,
+        ";"      => Token::Semi,
+        "."      => Token::Dot,
+        "="      => Token::Eq,
+        ","      => Token::Comma,
+        "("      => Token::LParen,
+        ")"      => Token::RParen,
+        "["      => Token::LBrack,
+        "]"      => Token::RBrack,
+        "\\"     => Token::Lambda,
+        "?"      => Token::Question,
+        Ident    => Token::Ident(<String>),
+    }
+}
+
+// Proof := Stmt*;
+pub Proof: Vec<Stmt> = <s:(<Stmt>)*> => s;
+
+// Stmt := Axiom | Rule | Definition;
+Stmt: Stmt = {
+    "axiom" <name:Ident> <ty:TermAnnot> ";" =>
+        Stmt::Axiom { name, ty },
+
+    "rule" <name:Ident> <patterns:(<TermAtom>)*> ":=" <rhs:Term> ";" =>
+        Stmt::Rule { name, patterns, rhs },
+
+    "let" <name:Ident> <ty:TermAnnot> ":=" <value:Term> ";" =>
+        Stmt::Definition { name, ty, value },
+};
+
+// Annot := (":" Term);
+TermAnnot: Term = ":" <t:Term> => t;
+
+TermAnnotOpt: Option<Term> = <a:TermAnnot?> => a;
+
+// Term := TermBinder | TermArrow;
+Term: Term = {
+    <b:Binder> => b,
+    <t:TermArrow> => t,
+};
+
+// TermBinder := "\" Ident Annot? "." Term
+//             | "let" Ident Annot? ":=" Term "in" Term
+//             | "forall" Ident Annot? "." Term
+//             | "exists" Ident Annot? "." Term;
+Binder: Term = {
+    "\\" <binder:Ident> <annot:TermAnnotOpt> "." <body:Term> =>
+        Term::Lambda { binder, annot: annot.map(Box::new), body: Box::new(body) },
+
+    "let" <binder:Ident> <annot:TermAnnotOpt> ":=" <value:Term> "in" <body:Term> =>
+        Term::Let { binder, annot: annot.map(Box::new), value: Box::new(value), body: Box::new(body) },
+
+    "forall" <binder:Ident> <annot:TermAnnotOpt> "." <body:Term> =>
+        Term::Forall { binder, annot: annot.map(Box::new), body: Box::new(body) },
+
+    "exists" <binder:Ident> <annot:TermAnnotOpt> "." <body:Term> =>
+        Term::Exists { binder, annot: annot.map(Box::new), body: Box::new(body) },
+};
+
+// TermArrow := TermEqual "->" TermArrow | TermEqual;
+TermArrow: Term = {
+    <t:TermEqual> => t,
+
+    <l:TermEqual> "->" <r:TermArrow> => Term::Arrow(Box::new(l), Box::new(r)),
+};
+
+// TermEqual := TermApp | TermApp "=" TermApp;   (non-associative)
+TermEqual: Term = {
+    <t:TermApp> => t,
+
+    <l:TermApp> "=" <r:TermApp> => Term::Eq(Box::new(l), Box::new(r)),
+};
+
+// TermApp := TermAtom+;   (application, left-associative)
+TermApp: Term =
+    <first:TermAtom> <rest:(<TermAtom>)*> =>
+        rest.into_iter().fold(first, |f, arg| Term::App(Box::new(f), Box::new(arg)));
+
+// TermAtom := Ident | "?" Ident | "Type" | "[" Term Annot? "," Term "]" | "(" Term Annot? ")";
+TermAtom: Term = {
+    <name:Ident> => Term::Var(name),
+
+    "?" <name:Ident> => Term::Hole(name),
+
+    "Type" => Term::Type,
+
+    "[" <fst:Term> <fst_annot:TermAnnotOpt> "," <snd:Term> "]" =>
+        Term::Pair { fst: Box::new(fst), fst_annot: fst_annot.map(Box::new), snd: Box::new(snd) },
+
+    "(" <t:Term> <annot:TermAnnotOpt> ")" => match annot {
+        Some(ty) => Term::Ascribe(Box::new(t), Box::new(ty)),
+        None => t,
+    },
+};
