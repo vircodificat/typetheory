@@ -1,0 +1,12 @@
+axiom Void : Type;
+
+axiom Unit : Type;
+axiom unit : Unit;
+
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+axiom rec  : forall A : Type. Nat -> (Nat -> Nat) -> A;
+
+let plus : Nat -> Nat -> Nat :=
+    rec Nat zero succ;

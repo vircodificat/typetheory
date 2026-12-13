@@ -1,0 +1,40 @@
+Proof := Stmt*;
+
+Stmt :=
+      Axiom
+    | Definition;
+
+Axiom :=
+    "axiom" Ident Annot ";";
+
+Definition :=
+    "let" Ident Annot ":=" Term ";";
+
+Annot := (":" Term);
+
+Term :=
+    | "Type"
+    | "\" Ident Annot? "." Term
+    | "let" Ident Annot? ":=" Term "in" Term
+    | Term ":" Term
+    | Term "=" Term
+    | Term Term
+    | "forall x Annot? "." Term
+    | "exists x Annot? "." Term
+    | "[" Term "." Term "]"
+    | "(" Term ")";
+
+token Ident
+token "Type"
+token "let"
+token "in"
+token "="
+token ":="
+token ":"
+token "."
+token "\"
+token "("
+token ")"
+token "["
+token "]"
+token ";"
