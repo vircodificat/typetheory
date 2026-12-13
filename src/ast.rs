@@ -11,6 +11,8 @@ pub enum Stmt {
     /// Within a pattern, holes (`?x`) bind; identifiers and every other form
     /// are constants that must match exactly.
     Rule { name: String, patterns: Vec<Term>, rhs: Term },
+    /// `eval term;` — fully evaluate the term and print it.
+    Eval { term: Term },
     Definition { name: String, ty: Term, value: Term },
 }
 
@@ -42,12 +44,85 @@ pub enum Term {
     Hole(String),
 }
 
+// ---------------------------------------------------------------- printing
+
+use std::fmt;
+
+impl fmt::Display for Term {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&show(self, 0))
+    }
+}
+
+/// Binding power, tightest to loosest: atoms > application > `=` > `->`
+/// > `:` > binders/pairs. `show(t, min)` parenthesizes `t` when its
+/// binding power is below `min`, so output re-parses to the same term.
+fn show(t: &Term, min: u8) -> String {
+    let prec = |t: &Term| match t {
+        Term::Var(_) | Term::Hole(_) | Term::Type => 5,
+        Term::App(..) => 4,
+        Term::Eq(..) => 3,
+        Term::Arrow(..) => 2,
+        Term::Ascribe(..) => 1,
+        Term::Lambda { .. }
+        | Term::Let { .. }
+        | Term::Forall { .. }
+        | Term::Exists { .. }
+        | Term::Pair { .. } => 0,
+    };
+    let s = match t {
+        Term::Var(x) => x.clone(),
+        Term::Hole(x) => format!("?{}", x),
+        Term::Type => "Type".to_string(),
+        Term::App(f, a) => format!("{} {}", show(f, 4), show(a, 5)),
+        Term::Eq(a, b) => format!("{} = {}", show(a, 4), show(b, 4)),
+        Term::Arrow(a, b) => format!("{} -> {}", show(a, 3), show(b, 2)),
+        Term::Ascribe(t, ty) => format!("{} : {}", show(t, 4), show(ty, 4)),
+        Term::Lambda { binder, annot, body } => {
+            format!("\\ {}{} . {}", binder, annot_str(annot), show(body, 0))
+        }
+        Term::Let { binder, annot, value, body } => format!(
+            "let {}{} := {} in {}",
+            binder,
+            annot_str(annot),
+            show(value, 0),
+            show(body, 0)
+        ),
+        Term::Forall { binder, annot, body } => {
+            format!("forall {}{} . {}", binder, annot_str(annot), show(body, 0))
+        }
+        Term::Exists { binder, annot, body } => {
+            format!("exists {}{} . {}", binder, annot_str(annot), show(body, 0))
+        }
+        Term::Pair { fst, fst_annot, snd } => format!(
+            "[ {}{}, {} ]",
+            show(fst, 0),
+            annot_str(fst_annot),
+            show(snd, 0)
+        ),
+    };
+    if prec(t) < min {
+        format!("({})", s)
+    } else {
+        s
+    }
+}
+
+fn annot_str(annot: &Option<Box<Term>>) -> String {
+    match annot {
+        Some(t) => format!(" : {}", show(t, 0)),
+        None => String::new(),
+    }
+}
+
 impl Stmt {
     pub fn name(&self) -> &str {
         match self {
             Stmt::Axiom { name, .. }
             | Stmt::Rule { name, .. }
             | Stmt::Definition { name, .. } => name,
+            // An eval has no declared name.
+            Stmt::Eval { .. } => "",
         }
     }
 }

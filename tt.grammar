@@ -3,6 +3,7 @@ Proof := Stmt*;
 Stmt :=
       Axiom
     | Rule;
+    | Eval;
     | Definition;
 
 Axiom :=
@@ -10,6 +11,9 @@ Axiom :=
 
 Rule :=
     "rule" Ident Term ":=" Term ";";
+
+Eval :=
+    "eval" Ident ";";
 
 Definition :=
     "let" Ident Annot ":=" Term ";";
@@ -45,6 +49,7 @@ TermAtom :=
 
 token Ident
 token "Type"
+token "eval"
 token "let"
 token "in"
 token "rule"

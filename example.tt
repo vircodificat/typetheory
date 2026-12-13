@@ -10,15 +10,28 @@ axiom rec  : forall A : Type. A -> (A -> A) -> Nat -> A;
 rule  rec ?A ?z ?s zero     := z;
 rule  rec ?A ?z ?s (succ ?n) := succ (rec A z s n);
 
-axiom refl : forall A : Type. forall a : A : a = a;
+axiom Eq   : forall A : Type. forall a : A. forall b : A. Type;
+axiom refl : forall A : Type. forall a : A : Eq A a a;
 axiom J :
     forall A : Type.
     forall a : A.
-    forall P : (forall c : A. a = c -> Type).
+    forall P : (forall c : A. Eq A a c -> Type).
     P a (refl A a) ->
     forall b : A.
-    a = b -> P b;
+    forall p : Eq A a b.
+    P b p;
 rule J ?A ?a ?P ?d ?a (refl ?A ?a) := d;
 
 let plus : Nat -> Nat -> Nat :=
-    rec Nat zero succ;
+    \m. \n. rec Nat m succ n;
+
+let one   : Nat := succ zero;
+let two   : Nat := succ one;
+let three : Nat := succ two;
+
+eval plus one two;
+
+let one_plus_two_is_three : Eq Nat (plus one two) three :=
+    refl Nat (plus one two);
+
+eval plus one two;

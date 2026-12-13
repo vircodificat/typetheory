@@ -19,6 +19,13 @@
 // anonymous `?` form. A `?` is always followed by exactly one `Ident`, so
 // there is no ambiguity with application (`f ?x` is `f` applied to the
 // hole `?x`; a bare `?` cannot occur).
+//
+// Note on the binder separator: tt.grammar separates a binder's annotation
+// from its body with `.`, but example.tt also writes a second `:` there
+// (`forall a : A : a = a`). We accept both, reading `x : T : B` exactly
+// like `x : T. B`: the annotation ends after `T` and the body begins. The
+// `:`-separated variant requires an annotation, so `forall x : B` (no
+// annotation) remains a parse error, as in tt.grammar.
 
 use crate::ast::{Stmt, Term};
 use crate::lexer::{LexicalError, Token};
@@ -31,6 +38,7 @@ extern {
 
     enum Token {
         "axiom"  => Token::Axiom,
+        "eval"   => Token::Eval,
         "forall" => Token::Forall,
         "exists" => Token::Exists,
         "let"    => Token::Let,
@@ -65,6 +73,11 @@ Stmt: Stmt = {
     "rule" <name:Ident> <patterns:(<TermAtom>)*> ":=" <rhs:Term> ";" =>
         Stmt::Rule { name, patterns, rhs },
 
+    // tt.grammar currently restricts Eval to a bare Ident; we accept a full
+    // Term so `eval plus one two;` works (example.tt uses that form).
+    "eval" <term:Term> ";" =>
+        Stmt::Eval { term },
+
     "let" <name:Ident> <ty:TermAnnot> ":=" <value:Term> ";" =>
         Stmt::Definition { name, ty, value },
 };
@@ -75,7 +88,7 @@ TermAnnot: Term = ":" <t:Term> => t;
 TermAnnotOpt: Option<Term> = <a:TermAnnot?> => a;
 
 // Term := TermBinder | TermArrow;
-Term: Term = {
+pub Term: Term = {
     <b:Binder> => b,
     <t:TermArrow> => t,
 };
@@ -84,9 +97,13 @@ Term: Term = {
 //             | "let" Ident Annot? ":=" Term "in" Term
 //             | "forall" Ident Annot? "." Term
 //             | "exists" Ident Annot? "." Term;
+// (plus the `Annot ":" Term` separator variant, see the note above)
 Binder: Term = {
     "\\" <binder:Ident> <annot:TermAnnotOpt> "." <body:Term> =>
         Term::Lambda { binder, annot: annot.map(Box::new), body: Box::new(body) },
+
+    "\\" <binder:Ident> <annot:TermAnnot> ":" <body:Term> =>
+        Term::Lambda { binder, annot: Some(Box::new(annot)), body: Box::new(body) },
 
     "let" <binder:Ident> <annot:TermAnnotOpt> ":=" <value:Term> "in" <body:Term> =>
         Term::Let { binder, annot: annot.map(Box::new), value: Box::new(value), body: Box::new(body) },
@@ -94,15 +111,27 @@ Binder: Term = {
     "forall" <binder:Ident> <annot:TermAnnotOpt> "." <body:Term> =>
         Term::Forall { binder, annot: annot.map(Box::new), body: Box::new(body) },
 
+    "forall" <binder:Ident> <annot:TermAnnot> ":" <body:Term> =>
+        Term::Forall { binder, annot: Some(Box::new(annot)), body: Box::new(body) },
+
     "exists" <binder:Ident> <annot:TermAnnotOpt> "." <body:Term> =>
         Term::Exists { binder, annot: annot.map(Box::new), body: Box::new(body) },
+
+    "exists" <binder:Ident> <annot:TermAnnot> ":" <body:Term> =>
+        Term::Exists { binder, annot: Some(Box::new(annot)), body: Box::new(body) },
 };
 
 // TermArrow := TermEqual "->" TermArrow | TermEqual;
+//
+// example.tt writes binders on the right of an arrow
+// (`P a (refl A a) -> forall b : A. ...`), so the arrow's right-hand side
+// is a full Term: a binder there extends maximally to the right, which is
+// the standard reading. The left-hand side stays TermEqual, so `->` remains
+// right-associative and binders still need parentheses on the left.
 TermArrow: Term = {
     <t:TermEqual> => t,
 
-    <l:TermEqual> "->" <r:TermArrow> => Term::Arrow(Box::new(l), Box::new(r)),
+    <l:TermEqual> "->" <r:Term> => Term::Arrow(Box::new(l), Box::new(r)),
 };
 
 // TermEqual := TermApp | TermApp "=" TermApp;   (non-associative)
