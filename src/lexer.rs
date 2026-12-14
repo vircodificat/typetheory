@@ -57,6 +57,10 @@ pub enum Token {
     /// Whitespace: never surfaced; the lexer skips past it internally.
     #[regex(r"[ \t\r\n]+", logos::skip)]
     Whitespace,
+
+    /// `//` line comment: runs to end of line, skipped like whitespace.
+    #[regex(r"//[^\n\r]*", logos::skip, allow_greedy = true)]
+    Comment,
 }
 
 impl std::fmt::Display for Token {
@@ -86,6 +90,7 @@ impl std::fmt::Display for Token {
             Token::Question => f.write_str("?"),
             Token::Ident(s) => f.write_str(s),
             Token::Whitespace => f.write_str("whitespace"),
+            Token::Comment => f.write_str("comment"),
         }
     }
 }
