@@ -10,6 +10,19 @@ axiom rec  : forall A : Type. A -> (A -> A) -> Nat -> A;
 rule  rec ?A ?z ?s zero     := z;
 rule  rec ?A ?z ?s (succ ?n) := s (rec A z s n);
 
+axiom first :
+    forall A : Type.
+    forall P : A -> Type.
+    (exists a : A. P a) -> A;
+axiom second :
+    forall A : Type.
+    forall P : A -> Type.
+    forall p : (exists a : A. P a).
+    P (first A P p);
+
+rule first  ?A ?P [?a, ?w] := a;
+rule second ?A ?P [?a, ?w] := w;
+
 axiom Eq   : forall A : Type. forall a : A. forall b : A. Type;
 axiom refl : forall A : Type. forall a : A : Eq A a a;
 axiom J :
@@ -55,3 +68,14 @@ let bar : Nat -> Nat := \x : Nat. plus zero x;
 check refl (Nat -> Nat) foo : Eq (Nat -> Nat) foo bar;
 
 check refl (Nat -> Nat) succ : Eq (Nat -> Nat) succ (\x : Nat. succ x);
+
+
+let two_of_Nat : exists n : Nat. Eq Nat n two :=
+    [ two, refl Nat two ];
+
+eval two_of_Nat;
+
+eval first Nat (\n. Eq Nat n two) two_of_Nat;
+eval second Nat (\n. Eq Nat n two) two_of_Nat;
+
+eval first Unit (\u. Unit) [unit, unit];

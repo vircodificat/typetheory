@@ -75,6 +75,9 @@ pub enum V {
     /// a forall does not matter here; quoting normalizes non-dependent
     /// foralls back to arrows.
     Pi { binder: String, dom: Rc<V>, cod: Rc<Term>, env: Env },
+    /// A dependent pair (sum) type. Kept exactly like `Pi`: domain value,
+    /// codomain as a closure over the binder.
+    Sigma { binder: String, dom: Rc<V>, cod: Rc<Term>, env: Env },
     /// `a = b`
     Eq(Rc<V>, Rc<V>),
     Lam { binder: String, body: Rc<Term>, env: Env },
@@ -272,9 +275,17 @@ impl<'g> Kernel<'g> {
                 env: env.clone(),
             }),
 
-            Term::Exists { .. } => Rc::new(V::Neutral {
-                head: "?exists".to_owned(),
-                args: Vec::new(),
+            Term::Exists { binder, annot, body } => Rc::new(V::Sigma {
+                binder: binder.clone(),
+                dom: match annot {
+                    Some(a) => self.eval(env, a),
+                    None => Rc::new(V::Neutral {
+                        head: "?missing-domain".to_owned(),
+                        args: Vec::new(),
+                    }),
+                },
+                cod: Rc::new((**body).clone()),
+                env: env.clone(),
             }),
 
             Term::Eq(a, b) => Rc::new(V::Eq(self.eval(env, a), self.eval(env, b))),
@@ -414,6 +425,23 @@ impl<'g> Kernel<'g> {
                 }
             }
 
+            V::Sigma { binder, dom, cod, env } => {
+                let dom_t = self.quote(dom, scope, display);
+                let name = fresh_name(scope, binder, display);
+                scope.push((binder.clone(), name.clone()));
+                let rigid = Rc::new(V::Neutral { head: binder.clone(), args: Vec::new() });
+                let cod_t = self.quote(&self.eval(&env.extend(binder, rigid), cod), scope, display);
+                scope.pop();
+                // There is no non-dependent pair-type form in the syntax, so
+                // a Sigma always quotes as an exists, even when the binder
+                // is unused.
+                Term::Exists {
+                    binder: name,
+                    annot: Some(Box::new(dom_t)),
+                    body: Box::new(cod_t),
+                }
+            }
+
             V::Eq(a, b) => Term::Eq(
                 Box::new(self.quote(a, scope, display)),
                 Box::new(self.quote(b, scope, display)),
@@ -526,8 +554,14 @@ impl<'g> Kernel<'g> {
                 Ok(Rc::new(V::Type))
             }
 
-            Term::Exists { .. } => {
-                Err(self.fail(c, "`exists` types are not implemented".to_string()))
+            Term::Exists { binder, annot, body } => {
+                let ann = annot
+                    .as_ref()
+                    .ok_or_else(|| self.fail(c, format!("cannot infer `exists {}` without an annotation", binder)))?;
+                self.check(c, ann, &Rc::new(V::Type))?;
+                let dom = self.eval(&c.env, ann);
+                self.check(&c.rigid(binder, dom), body, &Rc::new(V::Type))?;
+                Ok(Rc::new(V::Type))
             }
 
             Term::Eq(a, b) => {
@@ -541,6 +575,11 @@ impl<'g> Kernel<'g> {
                 "cannot infer the type of a lambda; check it against a known type".to_string(),
             )),
 
+            Term::Pair { .. } => Err(self.fail(
+                c,
+                "cannot infer the type of a pair; check it against an exists type".to_string(),
+            )),
+
             Term::Let { binder, annot, value, body } => {
                 let c2 = self.elab_let(c, binder, annot, value)?;
                 self.infer(&c2, body)
@@ -551,10 +590,6 @@ impl<'g> Kernel<'g> {
                 let tv = self.eval(&c.env, ann);
                 self.check(c, t, &tv)?;
                 Ok(tv)
-            }
-
-            Term::Pair { .. } => {
-                Err(self.fail(c, "pairs are not implemented".to_string()))
             }
         }
     }
@@ -594,6 +629,30 @@ impl<'g> Kernel<'g> {
                 let c2 = self.elab_let(c, binder, annot, value)?;
                 self.check(&c2, body, ty)
             }
+
+            Term::Pair { fst, fst_annot, snd } => match &**ty {
+                V::Sigma { binder, dom, cod, env } => {
+                    if let Some(ann) = fst_annot {
+                        self.check(c, ann, &Rc::new(V::Type))?;
+                        let annv = self.eval(&c.env, ann);
+                        if !self.conv(&annv, dom) {
+                            return Err(self.fail(c, format!(
+                                "pair annotation `{}` does not match expected domain `{}`",
+                                self.disp(&annv),
+                                self.disp(dom)
+                            )));
+                        }
+                    }
+                    self.check(c, fst, dom)?;
+                    let fstv = self.eval(&c.env, fst);
+                    let codv = self.eval(&env.extend(binder, fstv), cod);
+                    self.check(c, snd, &codv)
+                }
+                other => Err(self.fail(
+                    c,
+                    format!("expected `{}`, but found a pair", self.disp(other))
+                )),
+            },
 
             Term::Ascribe(t2, ann) => {
                 self.check(c, ann, &Rc::new(V::Type))?;
