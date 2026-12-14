@@ -1,7 +1,22 @@
+////////////////////////////////////////////////////////////////////////////////
+// Void type
+////////////////////////////////////////////////////////////////////////////////
+
 axiom Void : Type;
+axiom absurd : forall A : Type. Void -> A;
+
+////////////////////////////////////////////////////////////////////////////////
+// Unit type
+////////////////////////////////////////////////////////////////////////////////
 
 axiom Unit : Type;
 axiom unit : Unit;
+axiom only : forall P : (Unit -> Type). P unit -> forall u : Unit. P u;
+rule  only ?P ?w unit := w;
+
+////////////////////////////////////////////////////////////////////////////////
+// Nat type
+////////////////////////////////////////////////////////////////////////////////
 
 axiom Nat  : Type;
 axiom zero : Nat;
@@ -9,6 +24,10 @@ axiom succ : Nat -> Nat;
 axiom rec  : forall A : Type. A -> (A -> A) -> Nat -> A;
 rule  rec ?A ?z ?s zero     := z;
 rule  rec ?A ?z ?s (succ ?n) := s (rec A z s n);
+
+////////////////////////////////////////////////////////////////////////////////
+// Sigma Types
+////////////////////////////////////////////////////////////////////////////////
 
 axiom first :
     forall A : Type.
@@ -23,6 +42,10 @@ axiom second :
 rule first  ?A ?P [?a, ?w] := a;
 rule second ?A ?P [?a, ?w] := w;
 
+////////////////////////////////////////////////////////////////////////////////
+// Equality Types
+////////////////////////////////////////////////////////////////////////////////
+
 axiom Eq   : forall A : Type. forall a : A. forall b : A. Type;
 axiom refl : forall A : Type. forall a : A : Eq A a a;
 axiom J :
@@ -34,6 +57,10 @@ axiom J :
     forall p : Eq A a b.
     P b p;
 rule J ?A ?a ?P ?d ?a (refl ?A ?a) := d;
+
+////////////////////////////////////////////////////////////////////////////////
+// Examples
+////////////////////////////////////////////////////////////////////////////////
 
 let plus : Nat -> Nat -> Nat :=
     \m. \n. rec Nat m succ n;
@@ -79,3 +106,66 @@ eval first Nat (\n. Eq Nat n two) two_of_Nat;
 eval second Nat (\n. Eq Nat n two) two_of_Nat;
 
 eval first Unit (\u. Unit) [unit, unit];
+
+////////////////////////////////////////////////////////////////////////////////
+// W types
+////////////////////////////////////////////////////////////////////////////////
+
+axiom W   : forall A : Type. forall B : A -> Type. Type;
+axiom sup : forall A : Type. forall B : A -> Type.
+           forall a : A. (B a -> W A B) -> W A B;
+axiom ind :
+    forall A : Type.
+    forall B : A -> Type.
+    forall P : W A B -> Type.
+    (forall a : A.
+        forall g : B a -> W A B.
+        (forall b : B a. P (g b)) -> P (sup A B a g)) ->
+    forall w : W A B.
+    P w;
+
+rule ind ?A ?B ?P ?f (sup ?A ?B ?a ?g) := f a g (\b. ind A B P f (g b));
+
+////////////////////////////////////////////////////////////////////////////////
+// W Examples
+////////////////////////////////////////////////////////////////////////////////
+
+axiom Bool  : Type;
+axiom true  : Bool;
+axiom false : Bool;
+
+axiom case_bool : forall X : Type. X -> X -> Bool -> X;
+rule case_bool ?X ?t ?f true  := t;
+rule case_bool ?X ?t ?f false := f;
+
+////////////////////////////////////////////////////////////////////////////////
+// M types
+////////////////////////////////////////////////////////////////////////////////
+
+axiom M    : forall A : Type. forall B : Type. Type;
+axiom node : forall A : Type. forall B : Type.
+             forall a : A. (B -> M A B) -> M A B;
+axiom iter :
+    forall A : Type.
+    forall B : Type.
+    forall X : Type.
+    (forall a : A. (forall b : B. X) -> X) ->
+    forall m : M A B.
+    X;
+rule iter ?A ?B ?X ?f (node ?A ?B ?a ?g) := f a (\b. iter A B X f (g b));
+
+////////////////////////////////////////////////////////////////////////////////
+// M Examples
+////////////////////////////////////////////////////////////////////////////////
+
+let mleaf_true  : M Bool Void := node Bool Void true  (\v. absurd (M Bool Void) v);
+let mleaf_false : M Bool Void := node Bool Void false (\v. absurd (M Bool Void) v);
+
+eval iter Bool Void Nat (\a. \h. case_bool Nat one zero a) mleaf_true;
+eval iter Bool Void Nat (\a. \h. case_bool Nat one zero a) mleaf_false;
+
+axiom mtip : Unit -> M Bool Unit;
+rule mtip ?u := node Bool Unit false (\v. mtip v);
+
+check mtip unit : M Bool Unit;
+eval iter Bool Unit Nat (\a. \h. case_bool Nat one zero a) (mtip unit);
