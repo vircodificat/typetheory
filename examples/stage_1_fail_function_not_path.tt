@@ -1,0 +1,4 @@
+// expect: type mismatch
+axiom Nat : Type;
+axiom zero : Nat;
+check (\f : I -> Nat. f) : (I -> Nat) -> zero = zero;

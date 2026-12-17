@@ -1,0 +1,2 @@
+// expect: has type `IUniv`
+let bad : Type := I;

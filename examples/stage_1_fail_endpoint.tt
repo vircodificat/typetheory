@@ -1,0 +1,5 @@
+// expect: path endpoint mismatch
+axiom Nat : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+let bad : zero = succ zero := \i. zero;

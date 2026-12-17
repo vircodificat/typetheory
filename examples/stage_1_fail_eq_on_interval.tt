@@ -1,0 +1,2 @@
+// expect: `=` needs a type in `Type`
+check (\i : I. \j : I. i = j) : I -> I -> Type;

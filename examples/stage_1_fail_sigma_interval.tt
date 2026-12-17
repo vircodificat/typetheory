@@ -1,0 +1,3 @@
+// expect: has type `SSet`
+axiom Nat : Type;
+let bad : Type := exists i : I. Nat;

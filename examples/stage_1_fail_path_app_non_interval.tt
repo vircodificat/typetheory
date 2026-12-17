@@ -1,0 +1,4 @@
+// expect: expected `I`
+axiom Nat : Type;
+axiom zero : Nat;
+check (\p : zero = zero. p zero) : zero = zero -> Nat;

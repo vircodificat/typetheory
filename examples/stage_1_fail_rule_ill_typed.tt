@@ -1,0 +1,7 @@
+// expect: in rule `rec`
+axiom Unit : Type;
+axiom unit : Unit;
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom rec  : forall A : Type. A -> Nat -> A;
+rule rec ?A ?z zero := unit;

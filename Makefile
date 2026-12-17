@@ -3,4 +3,11 @@
 run:
 	cargo run -- example.tt
 
-.PHONY: run
+examples:
+	./tests/run_examples.sh
+
+test:
+	cargo test
+	./tests/run_examples.sh
+
+.PHONY: run examples test

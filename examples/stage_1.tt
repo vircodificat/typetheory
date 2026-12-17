@@ -1,0 +1,135 @@
+////////////////////////////////////////////////////////////////////////////////
+// Stage 1: built-in Sigma, sorts, the interval, and paths
+////////////////////////////////////////////////////////////////////////////////
+
+// ---- Prelude (copied between stage files) ----------------------------------
+
+axiom Unit : Type;
+axiom unit : Unit;
+
+axiom Bool  : Type;
+axiom true  : Bool;
+axiom false : Bool;
+axiom case_bool : forall X : Type. X -> X -> Bool -> X;
+rule case_bool ?X ?t ?f true  := t;
+rule case_bool ?X ?t ?f false := f;
+
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+axiom rec  : forall A : Type. A -> (A -> A) -> Nat -> A;
+rule  rec ?A ?z ?s zero      := z;
+rule  rec ?A ?z ?s (succ ?n) := s (rec A z s n);
+
+let plus  : Nat -> Nat -> Nat := \m. \n. rec Nat m succ n;
+let one   : Nat := succ zero;
+let two   : Nat := succ one;
+let three : Nat := succ two;
+
+// ---- Sigma is built in -------------------------------------------------------
+
+let pair : exists n : Nat. Bool := [two, true];
+eval first  Nat (\n. Bool) pair; // => succ (succ zero)
+eval second Nat (\n. Bool) pair; // => true
+
+// ---- Sorts ---------------------------------------------------------------------
+
+check Type : Type;
+check I : IUniv;
+check IUniv : SSet;
+check (I -> Nat) : Type;           // functions out of I are ordinary types
+check (I -> Type) : Type;          // so are lines of types
+check (I -> I) : SSet;             // functions into I are not
+check (exists i : I. Nat) : SSet;  // nor are pairs containing a point of I
+
+// ---- The interval: De Morgan laws hold by conversion -----------------------
+
+check i0 : I;
+check (\i : I. neg i) : I -> I;
+check neg : I -> I;
+
+axiom F : I -> Type;
+
+check (\i : I. \x : F (neg (neg i)). x) : forall i : I. F (neg (neg i)) -> F i;
+check (\i : I. \j : I. \x : F (neg (max i j)). x)
+    : forall i : I. forall j : I. F (neg (max i j)) -> F (min (neg i) (neg j));
+check (\i : I. \x : F (max i i0). x) : forall i : I. F (max i i0) -> F i;
+check (\i : I. \x : F (min i i1). x) : forall i : I. F (min i i1) -> F i;
+check (\i : I. \x : F (max i i1). x) : forall i : I. F (max i i1) -> F i1;
+check (\i : I. \x : F (neg i0). x) : forall i : I. F (neg i0) -> F i1;
+check (\i : I. \j : I. \x : F (max i (min i j)). x)
+    : forall i : I. forall j : I. F (max i (min i j)) -> F i;
+check (\i : I. \j : I. \k : I. \x : F (min i (max j k)). x)
+    : forall i : I. forall j : I. forall k : I.
+      F (min i (max j k)) -> F (max (min i j) (min i k));
+
+eval ((\i : I. \j : I. neg (max i (neg j))) : I -> I -> I); // => \ i . \ j . min (neg i) j
+
+// ---- Paths ---------------------------------------------------------------------
+
+let refl : forall A : Type. forall a : A. a = a :=
+    \A. \a. \i. a;
+
+let sym : forall A : Type. forall x : A. forall y : A. x = y -> y = x :=
+    \A. \x. \y. \p. \i. p (neg i);
+
+let cong :
+    forall A : Type.
+    forall B : Type.
+    forall f : A -> B.
+    forall x : A.
+    forall y : A.
+        x = y ->
+        f x = f y :=
+    \A. \B. \f. \x. \y. \p. \i. f (p i);
+
+let funext :
+    forall A : Type.
+    forall B : Type.
+    forall f : A -> B.
+    forall g : A -> B.
+        (forall x : A. f x = g x) ->
+         f = g :=
+    \A. \B. \f. \g. \h. \i. \x. h x i;
+
+// `a = b` is PathP over a constant line.
+check refl Nat zero : PathP (\i. Nat) zero zero;
+
+// Endpoints compute, even for a neutral path.
+check (\p : one = two. refl Nat (p i0)) : forall p : one = two. p i0 = one;
+check (\p : one = two. refl Nat (p i1)) : forall p : one = two. p i1 = two;
+
+// sym is an involution, definitionally.
+check (\p : one = two. refl (one = two) p)
+    : forall p : one = two. sym Nat two one (sym Nat one two p) = p;
+
+// cong computes pointwise.
+check (\p : one = two. refl (succ one = succ two) (cong Nat Nat succ one two p))
+    : forall p : one = two. cong Nat Nat succ one two p = (\i. succ (p i));
+
+// Dependent paths over a postulated line.
+axiom a0 : F i0;
+axiom a1 : F i1;
+axiom q  : PathP F a0 a1;
+check (\i : I. q i) : forall i : I. F i;
+check refl (F i0) (q i0) : q i0 = a0;
+
+// Function extensionality is a one-liner.
+let pz  : Nat -> Nat := \n. plus n zero;
+let idn : Nat -> Nat := \n. n;
+let pz_is_idn : pz = idn := funext Nat Nat pz idn (\n. refl Nat n);
+eval pz_is_idn i0 two; // => succ (succ zero)
+eval pz_is_idn i1 two; // => succ (succ zero)
+
+// Sigma eta.
+check (\s : (exists n : Nat. Bool). refl (exists n : Nat. Bool) s)
+    : forall s : (exists n : Nat. Bool).
+      s = [first Nat (\n. Bool) s, second Nat (\n. Bool) s];
+
+// ---- Rule right-hand sides are elaborated ----------------------------------
+
+// `p i1` in the rhs knows its endpoint, even though `p` is a rule variable.
+axiom endpoint : forall n : Nat. forall m : Nat. n = m -> Nat;
+rule endpoint ?n ?m ?p := p i1;
+check (\p : one = two. refl Nat (endpoint one two p))
+    : forall p : one = two. endpoint one two p = two;

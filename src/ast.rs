@@ -44,6 +44,9 @@ pub enum Term {
     /// a rule LHS pattern, a hole binds and every other subterm is a constant
     /// that must match exactly.
     Hole(String),
+    /// Path application with recorded endpoints. Produced only by
+    /// elaboration (never by the parser). Printed as `path arg`.
+    PApp { path: Box<Term>, arg: Box<Term>, left: Box<Term>, right: Box<Term> },
 }
 
 // ---------------------------------------------------------------- printing
@@ -62,7 +65,7 @@ impl fmt::Display for Term {
 fn show(t: &Term, min: u8) -> String {
     let prec = |t: &Term| match t {
         Term::Var(_) | Term::Hole(_) | Term::Type => 5,
-        Term::App(..) => 4,
+        Term::App(..) | Term::PApp { .. } => 4,
         Term::Eq(..) => 3,
         Term::Arrow(..) => 2,
         Term::Ascribe(..) => 1,
@@ -77,6 +80,9 @@ fn show(t: &Term, min: u8) -> String {
         Term::Hole(x) => format!("?{}", x),
         Term::Type => "Type".to_string(),
         Term::App(f, a) => format!("{} {}", show(f, 4), show(a, 5)),
+        Term::PApp { path, arg, .. } => {
+            format!("{} {}", show(path, 4), show(arg, 5))
+        }
         Term::Eq(a, b) => format!("{} = {}", show(a, 4), show(b, 4)),
         Term::Arrow(a, b) => format!("{} -> {}", show(a, 3), show(b, 2)),
         Term::Ascribe(t, ty) => format!("{} : {}", show(t, 4), show(ty, 4)),

@@ -23,8 +23,12 @@ syn keyword ttKeyword axiom rule eval check
 " --- Term binder keywords ---------------------------------------------------
 syn keyword ttBinderKw let in forall exists
 
-" --- Type -------------------------------------------------------------------
+" --- Type (colored like identifiers) ----------------------------------------
 syn keyword ttType Type
+
+" --- Built-in constants (IUniv, SSet, the interval, paths, Sigma) ------------
+" `I` is deliberately absent: it highlights as a plain identifier.
+syn keyword ttBuiltin IUniv SSet i0 i1 neg min max PathP first second
 
 " --- Meta variables ( TermAtom := "?" Ident ) -------------------------------
 syn match ttMetaVar "?\a\w*"
@@ -42,7 +46,8 @@ syn match ttPunct ":=\|->\|[:;.()\[\],=]"
 hi def link ttComment  Comment
 hi def link ttKeyword  Statement
 hi def link ttBinderKw Statement
-hi def link ttType     Statement   " purple in tokyonight
+hi def link ttType     String      " same as identifiers
+hi def link ttBuiltin  Statement   " purple in tokyonight
 hi def link ttMetaVar  WarningMsg  " yellow in tokyonight
 hi def link ttLambda   Statement   " purple in tokyonight
 hi def link ttIdent    String

@@ -1,0 +1,2 @@
+// expect: duplicate declaration `first`
+axiom first : Type;

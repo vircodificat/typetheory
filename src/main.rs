@@ -1,5 +1,7 @@
 mod ast;
+mod builtins;
 mod check;
+mod interval;
 mod lexer;
 
 use lalrpop_util::lalrpop_mod;
@@ -124,7 +126,7 @@ fn main() {
     };
 
     // Elaborate: check each statement in order, growing the global context.
-    let mut globals = Globals::new();
+    let mut globals = Globals::with_builtins();
     let mut goals = Vec::new();
     for stmt in stmts {
         let header = stmt_header(&stmt);
@@ -157,8 +159,8 @@ fn main() {
         };
         let k = Kernel::new(&globals);
         match k.infer(&Ctx::new(), &term) {
-            Ok(ty) => {
-                let v = k.eval(&Env::default(), &term);
+            Ok((t_e, ty)) => {
+                let v = k.eval(&Env::default(), &t_e);
                 println!("eval {term} : {}  ≡  {}", k.disp(&ty), k.nf(&v));
             }
             Err(e) => {
