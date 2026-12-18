@@ -2,10 +2,11 @@ Proof := Stmt*;
 
 Stmt :=
       Axiom
-    | Rule;
-    | Eval;
-    | Check;
-    | Definition;
+    | Rule
+    | Eval
+    | Check
+    | Definition
+    | Panic;
 
 Axiom :=
     "axiom" Ident Annot ";";
@@ -21,6 +22,9 @@ Check :=
 
 Definition :=
     "let" Ident Annot ":=" Term ";";
+
+Panic :=
+    "panic" ";";
 
 Annot := (":" Term);
 
@@ -55,6 +59,7 @@ token Ident
 token "Type"
 token "eval"
 token "check"
+token "panic"
 token "let"
 token "in"
 token "rule"

@@ -11,10 +11,10 @@ use crate::interval::{clause_subst, Formula, Lit};
 pub struct Env(Vec<(String, Rc<V>)>);
 
 impl Env {
-    fn lookup(&self, x: &str) -> Option<Rc<V>> {
+    pub fn lookup(&self, x: &str) -> Option<Rc<V>> {
         self.0.iter().rev().find(|(n, _)| n == x).map(|(_, v)| v.clone())
     }
-    fn extend(&self, x: &str, v: Rc<V>) -> Env {
+    pub fn extend(&self, x: &str, v: Rc<V>) -> Env {
         let mut bindings = self.0.clone();
         bindings.push((x.to_owned(), v));
         Env(bindings)
@@ -208,8 +208,7 @@ fn sigma_sort(a: Sort, b: Sort) -> Sort {
 pub struct Kernel<'g> {
     g: &'g Globals,
     goals: RefCell<Vec<(String, Rc<V>)>>,
-    /// From stage 3: disables Kan side conditions inside rule RHSs.
-    #[allow(dead_code)]
+    /// From stage 3: disables side conditions inside rule RHSs.
     trusted: bool,
 }
 
@@ -235,7 +234,7 @@ impl<'g> Kernel<'g> {
         self.g.fresh(hint)
     }
 
-    fn rigid_value(&self, u: &str) -> Rc<V> {
+    pub fn rigid_value(&self, u: &str) -> Rc<V> {
         Rc::new(V::Neutral { head: u.to_string(), spine: Vec::new() })
     }
 
@@ -283,8 +282,30 @@ impl<'g> Kernel<'g> {
                 }
             }
 
+            // Holes evaluate like variables: this lets quoted hole values
+            // (e.g. path endpoints recorded in a rule's right-hand side)
+            // resolve to the values bound by matching. Unbound holes stay
+            // neutral with a `?`-marked head.
             Term::Hole(x) => {
-                Rc::new(V::Neutral { head: format!("?{}", x), spine: Vec::new() })
+                if let Some(v) = env.lookup(x) {
+                    v
+                } else if let Some(g) = self.g.get(x) {
+                    if let Some(b) = g.builtin {
+                        if b.arity == 0 {
+                            if let Some(f) = b.reduce {
+                                if let Some(v) = f(self, &[]) {
+                                    return v;
+                                }
+                            }
+                        }
+                    }
+                    match &g.value {
+                        Some(v) => v.clone(),
+                        None => Rc::new(V::Neutral { head: format!("?{}", x), spine: Vec::new() }),
+                    }
+                } else {
+                    Rc::new(V::Neutral { head: format!("?{}", x), spine: Vec::new() })
+                }
             }
 
             Term::App(f, a) => {
@@ -404,7 +425,7 @@ impl<'g> Kernel<'g> {
         }
     }
 
-    fn apply_path_value(&self, pv: Rc<V>, av: Rc<V>, left: Rc<V>, right: Rc<V>) -> Rc<V> {
+    pub fn apply_path_value(&self, pv: Rc<V>, av: Rc<V>, left: Rc<V>, right: Rc<V>) -> Rc<V> {
         if matches!(&*pv, V::Lam { .. }) {
             return self.apply(pv, av);
         }
@@ -460,7 +481,7 @@ impl<'g> Kernel<'g> {
                         .patterns
                         .iter()
                         .zip(&spine)
-                        .all(|(p, e)| self.match_elim(p, e, &mut binds))
+                        .all(|(p, e)| self.match_elim(p, e, &mut binds, &[]))
                     {
                         let mut res = self.eval(&Env::from_binds(binds), &rule.rhs);
                         for extra in &spine[rule.patterns.len()..] {
@@ -476,39 +497,125 @@ impl<'g> Kernel<'g> {
 
     // ---- rule matching ---------------------------------------------------
 
-    fn match_elim(&self, p: &Term, e: &Elim, binds: &mut Vec<(String, Rc<V>)>) -> bool {
+    fn match_elim(
+        &self,
+        p: &Term,
+        e: &Elim,
+        binds: &mut Vec<(String, Rc<V>)>,
+        lam: &[(String, Rc<V>)],
+    ) -> bool {
         match (p, e) {
-            (Term::PApp { arg, .. }, Elim::PApp { arg: a, .. }) => self.match_pat(arg, a, binds),
+            (Term::PApp { arg, .. }, Elim::PApp { arg: a, .. }) => {
+                self.match_pat(arg, a, binds, lam)
+            }
             (Term::PApp { .. }, _) | (_, Elim::PApp { .. }) => false,
-            (_, Elim::App(v)) => self.match_pat(p, v, binds),
+            (_, Elim::App(v)) => self.match_pat(p, v, binds, lam),
         }
     }
 
-    fn match_pat(&self, pat: &Term, val: &Rc<V>, binds: &mut Vec<(String, Rc<V>)>) -> bool {
-        match pat {
-            Term::Hole(n) => self.bind_hole(n, val, binds),
+    fn match_pat(
+        &self,
+        pat: &Term,
+        val: &Rc<V>,
+        binds: &mut Vec<(String, Rc<V>)>,
+        lam: &[(String, Rc<V>)],
+    ) -> bool {
+        if self.match_pat_struct(pat, val, binds, lam) {
+            return true;
+        }
+        // A closed constant pattern (e.g. `i0`, `Type`, or a global with a
+        // value) can also match by evaluating it and comparing.
+        if !has_hole(pat) {
+            let v = self.eval(&Env::default(), &holes_to_vars(pat));
+            return self.conv(&v, val);
+        }
+        false
+    }
 
-            Term::Var(x) => match &**val {
-                V::Neutral { head, spine } => head == x && spine.is_empty(),
-                V::Formula(f) if x == "i0" => f.is_zero(),
-                V::Formula(f) if x == "i1" => f.is_one(),
-                _ => false,
-            },
+    fn match_pat_struct(
+        &self,
+        pat: &Term,
+        val: &Rc<V>,
+        binds: &mut Vec<(String, Rc<V>)>,
+        lam: &[(String, Rc<V>)],
+    ) -> bool {
+        match pat {
+            Term::Hole(n) => {
+                if !lam.is_empty() {
+                    let t = self.quote_roundtrip(val);
+                    if lam.iter().any(|(name, _)| occurs(name, &t)) {
+                        return false;
+                    }
+                }
+                self.bind_hole(n, val, binds)
+            }
+
+            Term::Var(x) => {
+                // A bound pattern variable matches exactly the rigid the
+                // enclosing lambda pattern introduced.
+                if lam.iter().any(|(m, _)| m == x) {
+                    return matches!(
+                        &**val,
+                        V::Neutral { head, spine } if *head == *x && spine.is_empty()
+                    );
+                }
+                match &**val {
+                    V::Neutral { head, spine } => head == x && spine.is_empty(),
+                    V::Formula(f) if x == "i0" => f.is_zero(),
+                    V::Formula(f) if x == "i1" => f.is_one(),
+                    _ => false,
+                }
+            }
 
             Term::Type => matches!(&**val, V::Type),
 
-            Term::Ascribe(t, _) => self.match_pat(t, val, binds),
+            Term::Ascribe(t, _) => self.match_pat_struct(t, val, binds, lam),
+
+            // A lambda pattern matches any value by applying it to a rigid
+            // named after the pattern's own binder (its unique name from
+            // checking), and matching the body against the result, with the
+            // binder standing for that rigid.
+            Term::Lambda { binder, annot: None, body } => {
+                let r = self.rigid_value(binder);
+                let w = self.apply(val.clone(), r.clone());
+                let mut lam2 = lam.to_vec();
+                lam2.push((binder.clone(), r));
+                self.match_pat_struct(body, &w, binds, &lam2)
+            }
 
             Term::App(..) | Term::PApp { .. } => {
                 let (head, args) = flatten_pat(pat);
                 match head {
-                    Term::Hole(n) => self.bind_hole(n, val, binds),
+                    Term::Hole(n) => {
+                        if args.is_empty() {
+                            return self.bind_hole(n, val, binds);
+                        }
+                        // A higher-order (Miller) hole: `?F x1 … xn` with the
+                        // `xk` distinct variables bound by enclosing lambda
+                        // patterns. It matches any value, binding
+                        // `F := \x1 … xn. val`.
+                        let mut rigids: Vec<(String, Rc<V>)> = Vec::new();
+                        for (is_papp, a) in args {
+                            if is_papp {
+                                return false;
+                            }
+                            let Term::Var(x) = a else { return false };
+                            let Some((_, r)) = lam.iter().rev().find(|(m, _)| m == x) else {
+                                return false;
+                            };
+                            if rigids.iter().any(|(m, _)| m == x) {
+                                return false;
+                            }
+                            rigids.push((x.clone(), r.clone()));
+                        }
+                        self.bind_miller(n, &rigids, val, binds)
+                    }
                     // An elaborated `a = b` pattern is the spine
                     // `PathP line left right`; match its endpoints.
                     Term::Var(h) if h == "PathP" && args.len() == 3 => match &**val {
                         V::PathP { left, right, .. } => {
-                            self.match_pat(args[1].1, left, binds)
-                                && self.match_pat(args[2].1, right, binds)
+                            self.match_pat_struct(args[1].1, left, binds, lam)
+                                && self.match_pat_struct(args[2].1, right, binds, lam)
                         }
                         _ => false,
                     },
@@ -520,9 +627,11 @@ impl<'g> Kernel<'g> {
                                     .zip(spine)
                                     .all(|((is_papp, p), e)| match (is_papp, e) {
                                         (true, Elim::PApp { arg, .. }) => {
-                                            self.match_pat(p, arg, binds)
+                                            self.match_pat_struct(p, arg, binds, lam)
                                         }
-                                        (false, Elim::App(v)) => self.match_pat(p, v, binds),
+                                        (false, Elim::App(v)) => {
+                                            self.match_pat_struct(p, v, binds, lam)
+                                        }
                                         _ => false,
                                     })
                         }
@@ -534,18 +643,37 @@ impl<'g> Kernel<'g> {
 
             Term::Eq(a, b) => match &**val {
                 V::PathP { left, right, .. } => {
-                    self.match_pat(a, left, binds) && self.match_pat(b, right, binds)
+                    self.match_pat_struct(a, left, binds, lam)
+                        && self.match_pat_struct(b, right, binds, lam)
                 }
                 _ => false,
             },
 
             Term::Pair { fst, snd, .. } => match &**val {
-                V::Pair(x, y) => self.match_pat(fst, x, binds) && self.match_pat(snd, y, binds),
+                V::Pair(x, y) => {
+                    self.match_pat_struct(fst, x, binds, lam)
+                        && self.match_pat_struct(snd, y, binds, lam)
+                }
                 _ => false,
             },
 
             _ => false,
         }
+    }
+
+    fn bind_miller(
+        &self,
+        n: &str,
+        rigids: &[(String, Rc<V>)],
+        val: &Rc<V>,
+        binds: &mut Vec<(String, Rc<V>)>,
+    ) -> bool {
+        let mut t = self.quote_roundtrip(val);
+        for (name, _) in rigids.iter().rev() {
+            t = Term::Lambda { binder: name.clone(), annot: None, body: Box::new(t) };
+        }
+        let v = self.eval(&Env::default(), &t);
+        self.bind_hole(n, &v, binds)
     }
 
     fn bind_hole(&self, n: &str, val: &Rc<V>, binds: &mut Vec<(String, Rc<V>)>) -> bool {
@@ -838,6 +966,14 @@ impl<'g> Kernel<'g> {
     pub fn conv(&self, a: &Rc<V>, b: &Rc<V>) -> bool {
         self.quote(a, &mut Vec::new(), Mode::Compare)
             == self.quote(b, &mut Vec::new(), Mode::Compare)
+    }
+
+    pub fn quote_roundtrip(&self, v: &V) -> Term {
+        self.quote(v, &mut Vec::new(), Mode::Roundtrip)
+    }
+
+    pub fn quote_compare(&self, v: &V) -> Term {
+        self.quote(v, &mut Vec::new(), Mode::Compare)
     }
 
     fn face_formula(&self, v: &Rc<V>) -> Option<Formula> {
@@ -1373,9 +1509,18 @@ impl<'g> Kernel<'g> {
 
     // ---- rule elaboration --------------------------------------------------
 
-    fn check_pattern(&self, c: &Ctx, p: &Term, ty: &Rc<V>) -> Result<(Term, Ctx), String> {
+    fn check_pattern(
+        &self,
+        c: &Ctx,
+        p: &Term,
+        ty: &Rc<V>,
+        lam: &[(String, String, Rc<V>)],
+    ) -> Result<(Term, Ctx), String> {
         match p {
             Term::Hole(n) => {
+                if let Some((_, u, _)) = lam.iter().rev().find(|(m, _, _)| m == n) {
+                    return Ok((Term::Var(u.clone()), c.clone()));
+                }
                 if let Some(l) = c.locals.iter().rev().find(|l| l.surface == *n) {
                     return Ok((Term::Hole(l.unique.clone()), c.clone()));
                 }
@@ -1384,12 +1529,15 @@ impl<'g> Kernel<'g> {
                     n,
                     u.clone(),
                     ty.clone(),
-                    Rc::new(V::Neutral { head: u.clone(), spine: Vec::new() }),
+                    Rc::new(V::Neutral { head: format!("?{}", u), spine: Vec::new() }),
                 );
                 Ok((Term::Hole(u), c2))
             }
 
             Term::Var(x) => {
+                if let Some((_, u, _)) = lam.iter().rev().find(|(m, _, _)| m == x) {
+                    return Ok((Term::Var(u.clone()), c.clone()));
+                }
                 let g = self
                     .g
                     .get(x)
@@ -1415,80 +1563,152 @@ impl<'g> Kernel<'g> {
                 Ok((Term::Type, c.clone()))
             }
 
-            Term::Ascribe(t, _) => self.check_pattern(c, t, ty),
+            Term::Ascribe(t, _) => self.check_pattern(c, t, ty, lam),
+
+            // A lambda pattern `\i. P` against a Π type: bind the binder at
+            // the domain and check the body against the codomain. Inside, the
+            // binder is a bound pattern variable matching the fresh rigid the
+            // matcher will introduce.
+            Term::Lambda { binder, annot: None, body } => match &**ty {
+                V::Pi { binder: pb, dom, cod, env } => {
+                    let u = self.fresh(binder);
+                    let c2 = c.rigid(binder, u.clone(), dom.clone());
+                    let codv = self.eval(&env.extend(pb, self.rigid_value(&u)), cod);
+                    let lam2 = lam
+                        .iter()
+                        .cloned()
+                        .chain(std::iter::once((binder.clone(), u.clone(), dom.clone())))
+                        .collect::<Vec<_>>();
+                    let (body_e, c3) = self.check_pattern(&c2, body, &codv, &lam2)?;
+                    Ok((Term::Lambda { binder: u, annot: None, body: Box::new(body_e) }, c3))
+                }
+                other => Err(format!(
+                    "not a pattern: lambda pattern against non-Π type `{}`",
+                    self.disp(other)
+                )),
+            },
+
+            Term::Lambda { .. } => {
+                Err("not a pattern: annotated lambda pattern".to_string())
+            }
 
             Term::App(..) | Term::PApp { .. } => {
                 let (head, args) = flatten_pat(p);
                 match head {
                     Term::Hole(n) => {
-                        if let Some(l) = c.locals.iter().rev().find(|l| l.surface == *n) {
-                            return Ok((Term::Hole(l.unique.clone()), c.clone()));
+                        if let Some((_, u, _)) = lam.iter().rev().find(|(m, _, _)| m == n) {
+                            if args.is_empty() {
+                                return Ok((Term::Var(u.clone()), c.clone()));
+                            }
+                            return Err(miller_error(p));
                         }
-                        let u = self.fresh(n);
+                        if args.is_empty() {
+                            if let Some(l) = c.locals.iter().rev().find(|l| l.surface == *n) {
+                                return Ok((Term::Hole(l.unique.clone()), c.clone()));
+                            }
+                            let u = self.fresh(n);
+                            let c2 = c.bind_value(
+                                n,
+                                u.clone(),
+                                ty.clone(),
+                                Rc::new(V::Neutral { head: u.clone(), spine: Vec::new() }),
+                            );
+                            return Ok((Term::Hole(u), c2));
+                        }
+                        // A higher-order (Miller) hole `?F x1 … xn`: the `xk`
+                        // must be distinct variables bound by enclosing lambda
+                        // patterns, and `F` gets the type
+                        // `forall x1 : T1. … forall xn : Tn. T`.
+                        let mut spec: Vec<(String, String, Rc<V>)> = Vec::new();
+                        for (is_papp, a) in args {
+                            if is_papp {
+                                return Err(miller_error(p));
+                            }
+                            let Term::Var(x) = a else { return Err(miller_error(p)) };
+                            let Some((_, u, t)) = lam.iter().rev().find(|(m, _, _)| m == x)
+                            else {
+                                return Err(miller_error(p));
+                            };
+                            if spec.iter().any(|(m, _, _)| m == x) {
+                                return Err(miller_error(p));
+                            }
+                            spec.push((x.clone(), u.clone(), t.clone()));
+                        }
+                        // No enclosing lambda binder may escape through the
+                        // hole's type unless it is one of the hole's arguments.
+                        let ty_t = self.quote_roundtrip(ty);
+                        for (m, u, _) in lam {
+                            if !spec.iter().any(|(bm, _, _)| bm == m) && occurs(u, &ty_t) {
+                                return Err(format!(
+                                    "not a pattern: `{}` (the pattern variable `{}` would escape the hole)",
+                                    p, m
+                                ));
+                            }
+                        }
+                        let mut cur = ty.clone();
+                        for (_, u, t) in spec.iter().rev() {
+                            let cod_t = self.quote_roundtrip(&cur);
+                            cur = Rc::new(V::Pi {
+                                binder: u.clone(),
+                                dom: t.clone(),
+                                cod: Rc::new(cod_t),
+                                env: c.env.clone(),
+                            });
+                        }
+                        let uf = self.fresh(n);
                         let c2 = c.bind_value(
                             n,
-                            u.clone(),
-                            ty.clone(),
-                            Rc::new(V::Neutral { head: u.clone(), spine: Vec::new() }),
+                            uf.clone(),
+                            cur.clone(),
+                            Rc::new(V::Neutral { head: format!("?{}", uf), spine: Vec::new() }),
                         );
-                        Ok((Term::Hole(u), c2))
+                        let mut term = Term::Hole(uf);
+                        for (_, u, _) in spec {
+                            term = Term::App(Box::new(term), Box::new(Term::Var(u)));
+                        }
+                        Ok((term, c2))
                     }
                     Term::Var(h) => {
-                        let g = self
-                            .g
-                            .get(h)
-                            .ok_or_else(|| format!("not a pattern: unknown constant `{}`", h))?;
-                        let mut c = c.clone();
-                        let mut cur = g.ty.clone();
-                        let mut cur_term = Term::Var(h.clone());
-                        for (_, q) in &args {
-                            let next = match &*cur {
-                                V::Pi { binder, dom, cod, env } => {
-                                    let (q_e, c2) = self.check_pattern(&c, q, dom)?;
-                                    let qv = self.pat_value(&c2, &q_e);
-                                    let next_ty = self.eval(&env.extend(binder, qv), cod);
-                                    c = c2;
-                                    cur_term =
-                                        Term::App(Box::new(cur_term), Box::new(q_e));
-                                    next_ty
-                                }
-                                V::PathP { line, left, right } => {
-                                    let (q_e, c2) =
-                                        self.check_pattern(&c, q, &self.i_val())?;
-                                    let qv = self.pat_value(&c2, &q_e);
-                                    let next_ty = self.apply(line.clone(), qv);
-                                    c = c2;
-                                    cur_term = Term::PApp {
-                                        path: Box::new(cur_term),
-                                        arg: Box::new(q_e),
-                                        left: Box::new(
-                                            self.quote(left, &mut Vec::new(), Mode::Roundtrip),
-                                        ),
-                                        right: Box::new(
-                                            self.quote(right, &mut Vec::new(), Mode::Roundtrip),
-                                        ),
-                                    };
-                                    next_ty
-                                }
-                                other => {
-                                    return Err(format!(
-                                        "cannot apply the pattern constant `{}` to `{}`",
-                                        h,
-                                        self.disp(other)
-                                    ))
-                                }
-                            };
-                            cur = next;
-                        }
-                        if !self.conv(&cur, ty) {
-                            return Err(format!(
+                        let mismatch = |cur: &Rc<V>| {
+                            format!(
                                 "pattern `{}` has type `{}`, but `{}` was expected",
                                 p,
-                                self.disp(&cur),
+                                self.disp(cur),
                                 self.disp(ty)
-                            ));
+                            )
+                        };
+                        let (cur_term, c_walked, cur) = self.walk_spine(h, &args, c, lam)?;
+                        if !self.conv(&cur, ty) {
+                            // First-order unification on the Compare
+                            // quotations: a flexible pattern hole meeting a
+                            // term is solved, provided the term only mentions
+                            // variables bound earlier.
+                            let cur_t = self.quote_compare(&cur);
+                            let ty_t = self.quote_compare(ty);
+                            let mut sols = Vec::new();
+                            if !self.unify(&cur_t, &ty_t, &mut sols) {
+                                return Err(mismatch(&cur));
+                            }
+                            // Solved holes become let-defined in the pattern
+                            // context; re-walk the spine so later pattern
+                            // variables get types computed from the solutions.
+                            let mut c2 = c.clone();
+                            for (name, sol) in &sols {
+                                let Some(l) =
+                                    c_walked.locals.iter().rev().find(|l| &l.unique == name)
+                                else {
+                                    continue;
+                                };
+                                let v = self.eval(&c_walked.env, &holes_to_vars(sol));
+                                c2 = c2.bind_value(&l.surface, l.unique.clone(), l.ty.clone(), v);
+                            }
+                            let (cur_term, c, cur) = self.walk_spine(h, &args, &c2, lam)?;
+                            if !self.conv(&cur, ty) {
+                                return Err(mismatch(&cur));
+                            }
+                            return Ok((cur_term, c));
                         }
-                        Ok((cur_term, c))
+                        Ok((cur_term, c_walked))
                     }
                     _ => Err("not a pattern".to_string()),
                 }
@@ -1502,10 +1722,10 @@ impl<'g> Kernel<'g> {
 
             Term::Pair { fst, snd, .. } => match &**ty {
                 V::Sigma { binder, dom, cod, env } => {
-                    let (fst_e, c2) = self.check_pattern(c, fst, dom)?;
+                    let (fst_e, c2) = self.check_pattern(c, fst, dom, lam)?;
                     let fv = self.pat_value(&c2, &fst_e);
                     let codv = self.eval(&env.extend(binder, fv), cod);
-                    let (snd_e, c3) = self.check_pattern(&c2, snd, &codv)?;
+                    let (snd_e, c3) = self.check_pattern(&c2, snd, &codv, lam)?;
                     Ok((
                         Term::Pair { fst: Box::new(fst_e), fst_annot: None, snd: Box::new(snd_e) },
                         c3,
@@ -1519,6 +1739,186 @@ impl<'g> Kernel<'g> {
 
             _ => Err("not a pattern".to_string()),
         }
+    }
+
+    /// First-order unification on Compare quotations, used to type rule
+    /// patterns. Flexible pattern holes (`Term::Hole`) are solved against the
+    /// term they meet, subject to an occurs check and a scope check: the
+    /// solution may only mention the hole's own bound variables and globals.
+    fn unify(&self, a: &Term, b: &Term, sols: &mut Vec<(String, Term)>) -> bool {
+        if a == b {
+            return true;
+        }
+        match (a, b) {
+            (Term::Var(x), Term::Var(y)) => x == y,
+            (Term::Type, Term::Type) => true,
+            (Term::Hole(h), _) => self.solve_hole(h, &[], &[], b, sols),
+            (_, Term::Hole(h)) => self.solve_hole(h, &[], &[], a, sols),
+            (Term::App(..), _)
+            | (_, Term::App(..))
+            | (Term::PApp { .. }, _)
+            | (_, Term::PApp { .. }) => {
+                let (ha, arga) = flatten_pat(a);
+                let (hb, argb) = flatten_pat(b);
+                match (ha, hb) {
+                    (Term::Hole(x), _) => self.solve_spine(x, &arga, b, sols),
+                    (_, Term::Hole(y)) => self.solve_spine(y, &argb, a, sols),
+                    (Term::Var(x), Term::Var(y)) if x == y && arga.len() == argb.len() => {
+                        arga
+                            .iter()
+                            .zip(argb)
+                            .all(|(xa, xb)| xa.0 == xb.0 && self.unify(xa.1, xb.1, sols))
+                    }
+                    _ => false,
+                }
+            }
+            (Term::Lambda { body: ba, .. }, Term::Lambda { body: bb, .. }) => {
+                self.unify(ba, bb, sols)
+            }
+            (
+                Term::Forall { annot: aa, body: ba, .. },
+                Term::Forall { annot: ab, body: bb, .. },
+            ) => {
+                self.unify_opt(aa, ab, sols) && self.unify(ba, bb, sols)
+            }
+            (
+                Term::Exists { annot: aa, body: ba, .. },
+                Term::Exists { annot: ab, body: bb, .. },
+            ) => {
+                self.unify_opt(aa, ab, sols) && self.unify(ba, bb, sols)
+            }
+            (Term::Arrow(x1, y1), Term::Arrow(x2, y2)) => {
+                self.unify(x1, x2, sols) && self.unify(y1, y2, sols)
+            }
+            (Term::Eq(a1, b1), Term::Eq(a2, b2)) => {
+                self.unify(a1, a2, sols) && self.unify(b1, b2, sols)
+            }
+            (
+                Term::Pair { fst: f1, snd: s1, .. },
+                Term::Pair { fst: f2, snd: s2, .. },
+            ) => self.unify(f1, f2, sols) && self.unify(s1, s2, sols),
+            _ => false,
+        }
+    }
+
+    fn unify_opt(
+        &self,
+        a: &Option<Box<Term>>,
+        b: &Option<Box<Term>>,
+        sols: &mut Vec<(String, Term)>,
+    ) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(x), Some(y)) => self.unify(x, y, sols),
+            _ => false,
+        }
+    }
+
+    fn solve_spine(
+        &self,
+        h: &str,
+        args: &[(bool, &Term)],
+        w: &Term,
+        sols: &mut Vec<(String, Term)>,
+    ) -> bool {
+        let mut names: Vec<String> = Vec::new();
+        for (is_papp, a) in args {
+            if *is_papp {
+                return false;
+            }
+            let Term::Var(x) = a else { return false };
+            if names.iter().any(|m| m == x) {
+                return false;
+            }
+            names.push(x.clone());
+        }
+        self.solve_hole(h, args, &names, w, sols)
+    }
+
+    fn solve_hole(
+        &self,
+        h: &str,
+        args: &[(bool, &Term)],
+        names: &[String],
+        w: &Term,
+        sols: &mut Vec<(String, Term)>,
+    ) -> bool {
+        if let Some((_, sol)) = sols.iter().find(|(m, _)| m == h) {
+            let arg_terms: Vec<Term> = args.iter().map(|(_, a)| (*a).clone()).collect();
+            let applied = beta_apply(sol, &arg_terms);
+            return self.unify(&applied, w, sols);
+        }
+        if hole_occurs(h, w) {
+            return false;
+        }
+        let free = free_vars(w);
+        for v in free {
+            if names.iter().any(|m| m == &v) {
+                continue;
+            }
+            if self.g.get(&v).is_some() {
+                continue;
+            }
+            return false;
+        }
+        let mut sol = w.clone();
+        for name in names.iter().rev() {
+            sol = Term::Lambda { binder: name.clone(), annot: None, body: Box::new(sol) };
+        }
+        sols.push((h.to_owned(), sol));
+        true
+    }
+
+    /// Walk the arguments of a constant-head spine pattern, checking each
+    /// against the corresponding domain and threading the context.
+    fn walk_spine(
+        &self,
+        h: &str,
+        args: &[(bool, &Term)],
+        c0: &Ctx,
+        lam: &[(String, String, Rc<V>)],
+    ) -> Result<(Term, Ctx, Rc<V>), String> {
+        let g = self
+            .g
+            .get(h)
+            .ok_or_else(|| format!("not a pattern: unknown constant `{}`", h))?;
+        let mut c = c0.clone();
+        let mut cur = g.ty.clone();
+        let mut cur_term = Term::Var(h.to_string());
+        for (_, q) in args {
+            let next = match &*cur {
+                V::Pi { binder, dom, cod, env } => {
+                    let (q_e, c2) = self.check_pattern(&c, q, dom, lam)?;
+                    let qv = self.pat_value(&c2, &q_e);
+                    let next_ty = self.eval(&env.extend(binder, qv), cod);
+                    c = c2;
+                    cur_term = Term::App(Box::new(cur_term), Box::new(q_e));
+                    next_ty
+                }
+                V::PathP { line, left, right } => {
+                    let (q_e, c2) = self.check_pattern(&c, q, &self.i_val(), lam)?;
+                    let qv = self.pat_value(&c2, &q_e);
+                    let next_ty = self.apply(line.clone(), qv);
+                    c = c2;
+                    cur_term = Term::PApp {
+                        path: Box::new(cur_term),
+                        arg: Box::new(q_e),
+                        left: Box::new(self.quote(left, &mut Vec::new(), Mode::Roundtrip)),
+                        right: Box::new(self.quote(right, &mut Vec::new(), Mode::Roundtrip)),
+                    };
+                    next_ty
+                }
+                other => {
+                    return Err(format!(
+                        "cannot apply the pattern constant `{}` to `{}`",
+                        h,
+                        self.disp(other)
+                    ))
+                }
+            };
+            cur = next;
+        }
+        Ok((cur_term, c, cur))
     }
 
     fn pat_value(&self, c: &Ctx, p: &Term) -> Rc<V> {
@@ -1578,6 +1978,9 @@ impl<'g> Kernel<'g> {
     }
 
     fn run_side_conditions(&self, c: &Ctx, t: &Term) -> Result<(), String> {
+        if self.trusted {
+            return Ok(());
+        }
         let (head, args) = flatten_spine(t);
         if let Term::Var(h) = head {
             if let Some(g) = self.g.get(h) {
@@ -1652,10 +2055,12 @@ pub fn elaborate(
             Ok(format!("let {} : {}", name, ty))
         }
 
+        Stmt::Panic => Err("panic".to_string()),
+
         Stmt::Rule { name, patterns, rhs } => {
             let (pats, rhs_e) = {
                 let result = (|| -> Result<(Vec<Term>, Term), String> {
-                    let k = Kernel::new(g);
+                    let mut k = Kernel::new(g);
                     let gl = g
                         .get(&name)
                         .ok_or_else(|| format!("rule head `{}` is not declared", name))?;
@@ -1675,12 +2080,17 @@ pub fn elaborate(
                                 ))
                             }
                         };
-                        let (p_e, c2) = k.check_pattern(&c, p, &dom)?;
+                        let (p_e, c2) = k.check_pattern(&c, p, &dom, &[])?;
                         let pv = k.pat_value(&c2, &p_e);
                         cur = k.eval(&env.extend(&binder, pv), &cod);
                         c = c2;
                         pats.push(p_e);
                     }
+                    // Rule right-hand sides are trusted: Kan side conditions
+                    // are skipped (a rule such as `rec … (hcomp D phi u u0) :=
+                    // hcomp A phi (…) (rec … u0)` is only well-formed because
+                    // the matched `hcomp` was). Path endpoint checks still run.
+                    k.trusted = true;
                     let rhs_e = k.check(&c, &rhs, &cur)?;
                     Ok((pats, rhs_e))
                 })()
@@ -1856,6 +2266,256 @@ fn occurs(name: &str, t: &Term) -> bool {
     }
 }
 
+fn miller_error(p: &Term) -> String {
+    format!(
+        "not a pattern: `{}` (holes may only be applied to distinct bound variables)",
+        p
+    )
+}
+
+fn has_hole(t: &Term) -> bool {
+    match t {
+        Term::Hole(_) => true,
+        Term::App(f, a) | Term::Eq(f, a) | Term::Arrow(f, a) => has_hole(f) || has_hole(a),
+        Term::PApp { path, arg, left, right } => {
+            has_hole(path) || has_hole(arg) || has_hole(left) || has_hole(right)
+        }
+        Term::Ascribe(t, ty) => has_hole(t) || has_hole(ty),
+        Term::Lambda { annot, body, .. }
+        | Term::Forall { annot, body, .. }
+        | Term::Exists { annot, body, .. } => {
+            annot.as_deref().map(has_hole).unwrap_or(false) || has_hole(body)
+        }
+        Term::Let { annot, value, body, .. } => {
+            annot.as_deref().map(has_hole).unwrap_or(false)
+                || has_hole(value)
+                || has_hole(body)
+        }
+        Term::Pair { fst, fst_annot, snd } => {
+            has_hole(fst)
+                || has_hole(snd)
+                || fst_annot.as_deref().map(has_hole).unwrap_or(false)
+        }
+        Term::Var(_) | Term::Type => false,
+    }
+}
+
+/// Does the hole `?h` occur in `t`?
+fn hole_occurs(h: &str, t: &Term) -> bool {
+    match t {
+        Term::Hole(x) => x == h,
+        Term::App(f, a) => hole_occurs(h, f) || hole_occurs(h, a),
+        Term::PApp { path, arg, left, right } => {
+            hole_occurs(h, path)
+                || hole_occurs(h, arg)
+                || hole_occurs(h, left)
+                || hole_occurs(h, right)
+        }
+        Term::Eq(f, a) | Term::Arrow(f, a) => hole_occurs(h, f) || hole_occurs(h, a),
+        Term::Ascribe(t, ty) => hole_occurs(h, t) || hole_occurs(h, ty),
+        Term::Lambda { annot, body, .. }
+        | Term::Forall { annot, body, .. }
+        | Term::Exists { annot, body, .. } => {
+            annot.as_deref().map(|a| hole_occurs(h, a)).unwrap_or(false)
+                || hole_occurs(h, body)
+        }
+        Term::Let { annot, value, body, .. } => {
+            annot.as_deref().map(|a| hole_occurs(h, a)).unwrap_or(false)
+                || hole_occurs(h, value)
+                || hole_occurs(h, body)
+        }
+        Term::Pair { fst, fst_annot, snd } => {
+            hole_occurs(h, fst)
+                || hole_occurs(h, snd)
+                || fst_annot.as_deref().map(|a| hole_occurs(h, a)).unwrap_or(false)
+        }
+        Term::Var(_) | Term::Type => false,
+    }
+}
+
+/// The free `Var` names of `t`.
+fn free_vars(t: &Term) -> Vec<String> {
+    let mut out = Vec::new();
+    fn go(t: &Term, bound: &[String], out: &mut Vec<String>) {
+        match t {
+            Term::Var(x) => {
+                if !bound.iter().any(|b| b == x) && !out.iter().any(|b| b == x) {
+                    out.push(x.clone());
+                }
+            }
+            Term::Hole(_) | Term::Type => {}
+            Term::App(f, a) | Term::Eq(f, a) | Term::Arrow(f, a) => {
+                go(f, bound, out);
+                go(a, bound, out);
+            }
+            Term::PApp { path, arg, left, right } => {
+                go(path, bound, out);
+                go(arg, bound, out);
+                go(left, bound, out);
+                go(right, bound, out);
+            }
+            Term::Ascribe(t, ty) => {
+                go(t, bound, out);
+                go(ty, bound, out);
+            }
+            Term::Lambda { annot, body, .. }
+            | Term::Forall { annot, body, .. }
+            | Term::Exists { annot, body, .. } => {
+                if let Some(a) = annot.as_deref() {
+                    go(a, bound, out);
+                }
+                let mut bound2 = bound.to_vec();
+                bound2.push(binder_name_of(t).to_string());
+                go(body, &bound2, out);
+            }
+            Term::Let { annot, value, body, binder } => {
+                if let Some(a) = annot.as_deref() {
+                    go(a, bound, out);
+                }
+                go(value, bound, out);
+                let mut bound2 = bound.to_vec();
+                bound2.push(binder.clone());
+                go(body, &bound2, out);
+            }
+            Term::Pair { fst, fst_annot, snd } => {
+                go(fst, bound, out);
+                if let Some(a) = fst_annot.as_deref() {
+                    go(a, bound, out);
+                }
+                go(snd, bound, out);
+            }
+        }
+    }
+    go(t, &[], &mut out);
+    out
+}
+
+fn binder_name_of(t: &Term) -> &str {
+    match t {
+        Term::Lambda { binder, .. } | Term::Forall { binder, .. } | Term::Exists { binder, .. } => {
+            binder
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Substitute `x := replacement` in `t`, renaming binders that would capture
+/// free variables of `replacement`.
+fn subst_term(t: &Term, x: &str, replacement: &Term) -> Term {
+    let needs_rename = |binder: &str| -> bool {
+        binder != x && free_vars(replacement).iter().any(|v| v == binder)
+    };
+    match t {
+        Term::Var(y) => {
+            if y == x {
+                replacement.clone()
+            } else {
+                t.clone()
+            }
+        }
+        Term::Hole(_) | Term::Type => t.clone(),
+        Term::App(f, a) => Term::App(
+            Box::new(subst_term(f, x, replacement)),
+            Box::new(subst_term(a, x, replacement)),
+        ),
+        Term::PApp { path, arg, left, right } => Term::PApp {
+            path: Box::new(subst_term(path, x, replacement)),
+            arg: Box::new(subst_term(arg, x, replacement)),
+            left: Box::new(subst_term(left, x, replacement)),
+            right: Box::new(subst_term(right, x, replacement)),
+        },
+        Term::Eq(f, a) => {
+            Term::Eq(Box::new(subst_term(f, x, replacement)), Box::new(subst_term(a, x, replacement)))
+        }
+        Term::Arrow(f, a) => Term::Arrow(
+            Box::new(subst_term(f, x, replacement)),
+            Box::new(subst_term(a, x, replacement)),
+        ),
+        Term::Ascribe(t2, ty) => {
+            Term::Ascribe(Box::new(subst_term(t2, x, replacement)), Box::new(subst_term(ty, x, replacement)))
+        }
+        Term::Lambda { binder, annot, body } => {
+            let (binder, body) = subst_binder(binder, body, x, replacement, &needs_rename);
+            Term::Lambda { binder, annot: annot.as_ref().map(|a| Box::new(subst_term(a, x, replacement))), body: Box::new(body) }
+        }
+        Term::Forall { binder, annot, body } => {
+            let (binder, body) = subst_binder(binder, body, x, replacement, &needs_rename);
+            Term::Forall { binder, annot: annot.as_ref().map(|a| Box::new(subst_term(a, x, replacement))), body: Box::new(body) }
+        }
+        Term::Exists { binder, annot, body } => {
+            let (binder, body) = subst_binder(binder, body, x, replacement, &needs_rename);
+            Term::Exists { binder, annot: annot.as_ref().map(|a| Box::new(subst_term(a, x, replacement))), body: Box::new(body) }
+        }
+        Term::Let { binder, annot, value, body } => {
+            let annot_e = annot.as_ref().map(|a| Box::new(subst_term(a, x, replacement)));
+            let value_e = subst_term(value, x, replacement);
+            if binder == x {
+                Term::Let {
+                    binder: binder.clone(),
+                    annot: annot_e,
+                    value: Box::new(value_e),
+                    body: Box::new((**body).clone()),
+                }
+            } else if needs_rename(binder) {
+                let fresh = format!("{}'", binder);
+                let body_renamed = subst_term(body, binder, &Term::Var(fresh.clone()));
+                let inner = subst_term(&body_renamed, x, replacement);
+                Term::Let {
+                    binder: fresh,
+                    annot: annot_e,
+                    value: Box::new(value_e),
+                    body: Box::new(inner),
+                }
+            } else {
+                let inner = subst_term(body, x, replacement);
+                Term::Let {
+                    binder: binder.clone(),
+                    annot: annot_e,
+                    value: Box::new(value_e),
+                    body: Box::new(inner),
+                }
+            }
+        }
+        Term::Pair { fst, fst_annot, snd } => Term::Pair {
+            fst: Box::new(subst_term(fst, x, replacement)),
+            fst_annot: fst_annot.as_ref().map(|a| Box::new(subst_term(a, x, replacement))),
+            snd: Box::new(subst_term(snd, x, replacement)),
+        },
+    }
+}
+
+fn subst_binder(
+    binder: &str,
+    body: &Term,
+    x: &str,
+    replacement: &Term,
+    needs_rename: &impl Fn(&str) -> bool,
+) -> (String, Term) {
+    if binder == x {
+        (binder.to_string(), body.clone())
+    } else if needs_rename(binder) {
+        let fresh = format!("{}'", binder);
+        let body_renamed = subst_term(body, binder, &Term::Var(fresh.clone()));
+        (fresh, subst_term(&body_renamed, x, replacement))
+    } else {
+        (binder.to_string(), subst_term(body, x, replacement))
+    }
+}
+
+/// Build the lambda application `sol x1 … xn` (with the `xk` as terms) and
+/// beta-reduce it.
+fn beta_apply(sol: &Term, args: &[Term]) -> Term {
+    let mut t = sol.clone();
+    for a in args {
+        let a = a.clone();
+        t = match t {
+            Term::Lambda { binder, annot: _, body } => subst_term(&body, &binder, &a),
+            other => Term::App(Box::new(other), Box::new(a)),
+        };
+    }
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1871,6 +2531,27 @@ mod tests {
             elaborate(&mut g, s, &mut goals).expect("checks");
         }
         g
+    }
+
+    #[test]
+    fn probe_eta() {
+        let g = kernel(
+            "axiom Nat : Type; \
+             axiom u : forall i : I. when i -> Nat; \
+             axiom Q : (forall i : I. when i -> Nat) -> Type;",
+        );
+        let k = Kernel::new(&g);
+        let parse = |s: &str| crate::tt::TermParser::new().parse(crate::lexer::Lexer::new(s)).unwrap();
+        let (t1, _) = k.infer(&Ctx::new(), &parse("u")).unwrap();
+        let v1 = k.eval(&Env::default(), &t1);
+        let t2 = parse("((\\i. \\o. u i o) : forall i : I. when i -> Nat)");
+        let (_, t2ty) = k.infer(&Ctx::new(), &t2).unwrap();
+        eprintln!("t2 type: {}", k.disp(&t2ty));
+        let t2e = k.check(&Ctx::new(), &parse("\\i. \\o. u i o"), &t2ty).unwrap();
+        let v2 = k.eval(&Env::default(), &t2e);
+        eprintln!("Q-u-arg quote: {}", k.disp(&v1));
+        eprintln!("lambda quote (compare): {:?}", k.conv(&v1, &v2));
+        eprintln!("quote2: {}", k.disp(&v2));
     }
 
     #[test]

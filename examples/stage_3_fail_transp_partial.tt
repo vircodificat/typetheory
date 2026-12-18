@@ -1,0 +1,3 @@
+// expect: has type `SSet`
+axiom Nat : Type;
+check (\x : when i1 -> Nat. transp (\i. when i1 -> Nat) i0 x) : (when i1 -> Nat) -> when i1 -> Nat;

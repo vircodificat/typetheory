@@ -1,0 +1,5 @@
+// expect: not a pattern
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom W    : forall A : Type. forall B : A -> Type. Type;
+rule transp (\i. W (?A zero) (?B i)) ?phi ?x := x;

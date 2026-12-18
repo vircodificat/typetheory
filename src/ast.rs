@@ -16,6 +16,7 @@ pub enum Stmt {
     /// `check term : ty;` — typecheck the term against the annotated type.
     Check { term: Term, ty: Term },
     Definition { name: String, ty: Term, value: Term },
+    Panic,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,8 +130,8 @@ impl Stmt {
             Stmt::Axiom { name, .. }
             | Stmt::Rule { name, .. }
             | Stmt::Definition { name, .. } => name,
-            // An eval or check has no declared name.
-            Stmt::Eval { .. } | Stmt::Check { .. } => "",
+            // An eval, check, or panic has no declared name.
+            Stmt::Eval { .. } | Stmt::Check { .. } | Stmt::Panic => "",
         }
     }
 }

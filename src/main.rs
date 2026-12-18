@@ -2,6 +2,7 @@ mod ast;
 mod builtins;
 mod check;
 mod interval;
+mod kan;
 mod lexer;
 
 use lalrpop_util::lalrpop_mod;
@@ -27,6 +28,7 @@ fn stmt_header(stmt: &Stmt) -> String {
         Stmt::Eval { term } => format!("eval {term}"),
         Stmt::Check { term, ty } => format!("check {term} : {ty}"),
         Stmt::Definition { name, ty, value } => format!("let {name} : {ty} := {value}"),
+        Stmt::Panic => "panic".to_string(),
     }
 }
 

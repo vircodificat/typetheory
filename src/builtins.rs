@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use crate::check::{Ctx, Env, Global, Globals, Kernel, V};
+use crate::kan;
 use crate::interval::Formula;
 
 pub struct Builtin {
@@ -62,6 +63,35 @@ pub static BUILTINS: &[Builtin] = &[
         arity: 3,
         reduce: Some(b_pathp),
         side: None,
+    },
+    Builtin {
+        name: "transp",
+        ty: "forall A : I -> Type. forall phi : I. A i0 -> A i1",
+        arity: 3,
+        reduce: Some(kan::b_transp),
+        side: Some((2, kan::side_transp)),
+    },
+    Builtin {
+        name: "hcomp",
+        ty: "forall A : Type. forall phi : I. (I -> when phi -> A) -> A -> A",
+        arity: 4,
+        reduce: Some(kan::b_hcomp),
+        side: Some((4, kan::side_hcomp)),
+    },
+    Builtin {
+        name: "hfill",
+        ty: "forall A : Type. forall phi : I. (I -> when phi -> A) -> A -> I -> A",
+        arity: 5,
+        reduce: Some(kan::b_hfill),
+        side: Some((4, kan::side_hfill)),
+    },
+    Builtin {
+        name: "comp",
+        ty: "forall A : I -> Type. forall phi : I. \
+             (forall i : I. when phi -> A i) -> A i0 -> A i1",
+        arity: 4,
+        reduce: Some(kan::b_comp),
+        side: Some((4, kan::side_comp)),
     },
     Builtin {
         name: "first",

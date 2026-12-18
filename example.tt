@@ -26,20 +26,63 @@ rule  rec ?A ?z ?s zero     := z;
 rule  rec ?A ?z ?s (succ ?n) := s (rec A z s n);
 
 ////////////////////////////////////////////////////////////////////////////////
-// Equality Types
+// Bool type
 ////////////////////////////////////////////////////////////////////////////////
 
-axiom Eq   : forall A : Type. forall a : A. forall b : A. Type;
-axiom refl : forall A : Type. forall a : A : Eq A a a;
-axiom J :
-    forall A : Type.
-    forall a : A.
-    forall P : (forall c : A. Eq A a c -> Type).
-    P a (refl A a) ->
-    forall b : A.
-    forall p : Eq A a b.
-    P b p;
-rule J ?A ?a ?P ?d ?a (refl ?A ?a) := d;
+axiom Bool  : Type;
+axiom true  : Bool;
+axiom false : Bool;
+
+axiom case_bool : forall X : Type. X -> X -> Bool -> X;
+rule case_bool ?X ?t ?f true  := t;
+rule case_bool ?X ?t ?f false := f;
+
+////////////////////////////////////////////////////////////////////////////////
+// Kan rules for the closed data types
+////////////////////////////////////////////////////////////////////////////////
+
+rule transp (\i. Void) ?phi ?x := x;
+rule transp (\i. Unit) ?phi ?x := x;
+rule transp (\i. Bool) ?phi ?x := x;
+rule transp (\i. Nat)  ?phi ?x := x;
+
+rule hcomp Void i0 ?u ?x := x;
+rule hcomp Unit i0 ?u ?x := x;
+rule hcomp Bool i0 ?u ?x := x;
+rule hcomp Nat  i0 ?u ?x := x;
+
+////////////////////////////////////////////////////////////////////////////////
+// Equality as paths
+////////////////////////////////////////////////////////////////////////////////
+
+let refl : forall A : Type. forall a : A. a = a := \A. \a. \i. a;
+
+let sym : forall A : Type. forall x : A. forall y : A. x = y -> y = x :=
+    \A. \x. \y. \p. \i. p (neg i);
+
+let cong : forall A : Type. forall B : Type. forall f : A -> B.
+           forall x : A. forall y : A. x = y -> f x = f y :=
+    \A. \B. \f. \x. \y. \p. \i. f (p i);
+
+let coerce : forall A : Type. forall B : Type. A = B -> A -> B :=
+    \A. \B. \p. \a. transp (\i. p i) i0 a;
+
+let subst : forall A : Type. forall P : A -> Type.
+            forall x : A. forall y : A. x = y -> P x -> P y :=
+    \A. \P. \x. \y. \p. \px. coerce (P x) (P y) (cong A Type P x y p) px;
+
+let J : forall A : Type. forall a : A.
+        forall P : (forall b : A. a = b -> Type).
+        P a (refl A a) ->
+        forall b : A. forall p : a = b. P b p :=
+    \A. \a. \P. \d. \b. \p. transp (\i. P (p i) (\j. p (min i j))) i0 d;
+
+// J computes on refl only up to a path (no regularity), as in Cubical Agda.
+let JRefl : forall A : Type. forall a : A.
+            forall P : (forall b : A. a = b -> Type).
+            forall d : P a (refl A a).
+            J A a P d a (refl A a) = d :=
+    \A. \a. \P. \d. \i. transp (\j. P a (refl A a)) i d;
 
 ////////////////////////////////////////////////////////////////////////////////
 // Examples
@@ -54,7 +97,7 @@ let three : Nat := succ two;
 
 eval plus one two;
 
-let one_plus_two_is_three : Eq Nat (plus one two) three :=
+let one_plus_two_is_three : plus one two = three :=
     refl Nat (plus one two);
 
 eval plus one two;
@@ -70,23 +113,23 @@ eval mult two three;
 check (\x : Nat. x) : Nat -> Nat;
 
 check plus one two : Nat;
-check refl Nat (plus one two) : Eq Nat (plus one two) three;
+check refl Nat (plus one two) : plus one two = three;
 
 let foo : Nat -> Nat := plus zero;
 let bar : Nat -> Nat := \x : Nat. plus zero x;
 
-check refl (Nat -> Nat) foo : Eq (Nat -> Nat) foo bar;
+check refl (Nat -> Nat) foo : foo = bar;
 
-check refl (Nat -> Nat) succ : Eq (Nat -> Nat) succ (\x : Nat. succ x);
+check refl (Nat -> Nat) succ : succ = (\x : Nat. succ x);
 
 
-let two_of_Nat : exists n : Nat. Eq Nat n two :=
+let two_of_Nat : exists n : Nat. n = two :=
     [ two, refl Nat two ];
 
 eval two_of_Nat;
 
-eval first Nat (\n. Eq Nat n two) two_of_Nat;
-eval second Nat (\n. Eq Nat n two) two_of_Nat;
+eval first  Nat (\n. n = two) two_of_Nat;
+eval second Nat (\n. n = two) two_of_Nat;
 
 eval first Unit (\u. Unit) [unit, unit];
 
@@ -109,17 +152,25 @@ axiom ind :
 
 rule ind ?A ?B ?P ?f (sup ?A ?B ?a ?g) := f a g (\b. ind A B P f (g b));
 
+axiom label : forall A : Type. forall B : A -> Type. W A B -> A;
+rule label ?A ?B (sup ?A ?B ?a ?g) := a;
+
+// Coerce pushes into `sup`. The subtree index b is transported backwards
+// along B over the filler of `a`.
+rule transp (\i. W (?A i) (?B i)) ?phi (sup ?A0 ?B0 ?a ?g) :=
+    sup (A i1) (B i1)
+        (transp A phi a)
+        (\b. transp (\i. W (A i) (B i)) phi
+               (g (transp (\j. B (neg j) (transp (\k. A (min (neg j) k)) (max phi j) a)) phi b)));
+rule hcomp (W ?A ?B) i0 ?u ?x := x;
+
 ////////////////////////////////////////////////////////////////////////////////
 // W Examples
 ////////////////////////////////////////////////////////////////////////////////
 
-axiom Bool  : Type;
-axiom true  : Bool;
-axiom false : Bool;
+let leaf : W Bool (\b. Void) := sup Bool (\b. Void) true (\v. absurd (W Bool (\b. Void)) v);
 
-axiom case_bool : forall X : Type. X -> X -> Bool -> X;
-rule case_bool ?X ?t ?f true  := t;
-rule case_bool ?X ?t ?f false := f;
+eval label Bool (\b. Void) (coerce (W Bool (\b. Void)) (W Bool (\b. Void)) (refl Type (W Bool (\b. Void))) leaf);
 
 ////////////////////////////////////////////////////////////////////////////////
 // M types
@@ -137,6 +188,13 @@ axiom iter :
     X;
 rule iter ?A ?B ?X ?f (node ?A ?B ?a ?g) := f a (\b. iter A B X f (g b));
 
+// `M`'s `B` is non-dependent, so the subtree index only needs a coerce
+// along the constant line `B`.
+rule transp (\i. M (?A i) (?B i)) ?phi (node ?A0 ?B0 ?a ?g) :=
+    node (A i1) (B i1) (transp A phi a)
+         (\b. transp (\i. M (A i) (B i)) phi (g (transp (\j. B (neg j)) phi b)));
+rule hcomp (M ?A ?B) i0 ?u ?x := x;
+
 ////////////////////////////////////////////////////////////////////////////////
 // M Examples
 ////////////////////////////////////////////////////////////////////////////////
@@ -146,6 +204,9 @@ let mleaf_false : M Bool Void := node Bool Void false (\v. absurd (M Bool Void) 
 
 eval iter Bool Void Nat (\a. \h. case_bool Nat one zero a) mleaf_true;
 eval iter Bool Void Nat (\a. \h. case_bool Nat one zero a) mleaf_false;
+
+eval iter Bool Void Nat (\a. \h. case_bool Nat one zero a)
+    (coerce (M Bool Void) (M Bool Void) (refl Type (M Bool Void)) mleaf_true);
 
 axiom mtip : Unit -> M Bool Unit;
 rule mtip ?u := node Bool Unit false (\v. mtip v);

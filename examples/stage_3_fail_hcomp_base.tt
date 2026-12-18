@@ -1,0 +1,5 @@
+// expect: `hcomp` base does not match the system
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+check hcomp Nat i1 (\i. \o. zero) (succ zero) : Nat;

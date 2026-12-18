@@ -40,6 +40,7 @@ extern {
         "axiom"  => Token::Axiom,
         "eval"   => Token::Eval,
         "check"  => Token::Check,
+        "panic"  => Token::Panic,
         "forall" => Token::Forall,
         "exists" => Token::Exists,
         "let"    => Token::Let,
@@ -85,6 +86,9 @@ Stmt: Stmt = {
 
     "let" <name:Ident> <ty:TermAnnot> ":=" <value:Term> ";" =>
         Stmt::Definition { name, ty, value },
+
+    "panic" ";" =>
+        Stmt::Panic,
 };
 
 // Annot := (":" Term);

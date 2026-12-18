@@ -1,0 +1,123 @@
+////////////////////////////////////////////////////////////////////////////////
+// Stage 3: Kan operations
+////////////////////////////////////////////////////////////////////////////////
+
+// ---- Prelude (copied between stage files) ----------------------------------
+
+axiom Void   : Type;
+axiom absurd : forall A : Type. Void -> A;
+
+axiom Unit : Type;
+axiom unit : Unit;
+
+axiom Bool  : Type;
+axiom true  : Bool;
+axiom false : Bool;
+axiom case_bool : forall X : Type. X -> X -> Bool -> X;
+rule case_bool ?X ?t ?f true  := t;
+rule case_bool ?X ?t ?f false := f;
+
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+axiom rec  : forall A : Type. A -> (A -> A) -> Nat -> A;
+rule  rec ?A ?z ?s zero      := z;
+rule  rec ?A ?z ?s (succ ?n) := s (rec A z s n);
+
+let plus  : Nat -> Nat -> Nat := \m. \n. rec Nat m succ n;
+let one   : Nat := succ zero;
+let two   : Nat := succ one;
+let three : Nat := succ two;
+
+let refl : forall A : Type. forall a : A. a = a := \A. \a. \i. a;
+let sym  : forall A : Type. forall x : A. forall y : A. x = y -> y = x :=
+    \A. \x. \y. \p. \i. p (neg i);
+let cong : forall A : Type. forall B : Type. forall f : A -> B.
+           forall x : A. forall y : A. x = y -> f x = f y :=
+    \A. \B. \f. \x. \y. \p. \i. f (p i);
+
+// ---- Kan rules for closed data types (no path constructors) ----------------
+
+rule transp (\i. Void) ?phi ?x := x;
+rule transp (\i. Unit) ?phi ?x := x;
+rule transp (\i. Bool) ?phi ?x := x;
+rule transp (\i. Nat)  ?phi ?x := x;
+
+rule hcomp Void i0 ?u ?x := x;
+rule hcomp Unit i0 ?u ?x := x;
+rule hcomp Bool i0 ?u ?x := x;
+rule hcomp Nat  i0 ?u ?x := x;
+
+// ---- Coerce, J, subst -----------------------------------------------------
+
+let coerce : forall A : Type. forall B : Type. A = B -> A -> B :=
+    \A. \B. \p. \a. transp (\i. p i) i0 a;
+
+let subst : forall A : Type. forall P : A -> Type.
+            forall x : A. forall y : A. x = y -> P x -> P y :=
+    \A. \P. \x. \y. \p. \px. coerce (P x) (P y) (cong A Type P x y p) px;
+
+let J : forall A : Type. forall a : A.
+        forall P : (forall b : A. a = b -> Type).
+        P a (refl A a) ->
+        forall b : A. forall p : a = b. P b p :=
+    \A. \a. \P. \d. \b. \p. transp (\i. P (p i) (\j. p (min i j))) i0 d;
+
+// J computes on refl only up to a path (no regularity), as in Cubical Agda.
+let JRefl : forall A : Type. forall a : A.
+            forall P : (forall b : A. a = b -> Type).
+            forall d : P a (refl A a).
+            J A a P d a (refl A a) = d :=
+    \A. \a. \P. \d. \i. transp (\j. P a (refl A a)) i d;
+
+eval coerce Nat Nat (refl Type Nat) two;                                    // => succ (succ zero)
+eval coerce (Nat -> Nat) (Nat -> Nat) (refl Type (Nat -> Nat)) succ two;    // => succ (succ (succ zero))
+eval first Nat (\n. Bool) (coerce (exists n : Nat. Bool) (exists n : Nat. Bool) (refl Type (exists n : Nat. Bool)) [two, true]); // => succ (succ zero)
+eval coerce (one = one) (one = one) (refl Type (one = one)) (refl Nat one) i0; // => succ zero
+eval J Nat zero (\b. \p. Nat) two zero (refl Nat zero);                        // => succ (succ zero)
+
+// ---- Composition -------------------------------------------------------------
+
+let trans : forall A : Type. forall x : A. forall y : A. forall z : A.
+            x = y -> y = z -> x = z :=
+    \A. \x. \y. \z. \p. \q. \j.
+        hcomp A (max (neg j) j)
+            (\i. or (neg j) j (\o. A) (\o. x) (\o. q i))
+            (p j);
+
+eval trans Nat one one one (refl Nat one) (refl Nat one) i0; // => succ zero
+eval trans Nat one one one (refl Nat one) (refl Nat one) i1; // => succ zero
+
+check (\p : one = two. \q : two = three. refl Nat (trans Nat one two three p q i1))
+    : forall p : one = two. forall q : two = three. trans Nat one two three p q i1 = three;
+
+// A full face takes the lid; an empty face at Nat returns the base.
+eval hcomp Nat i1 (\i. \o. two) two;                 // => succ (succ zero)
+eval hcomp Nat i0 (\i. never (\o. Nat)) two;         // => succ (succ zero)
+
+// hfill connects the base (at i0) to the lid (at i1).
+check (\p : one = two. refl Nat (hfill Nat i1 (\i. \o. p i) one i1))
+    : forall p : one = two. hfill Nat i1 (\i. \o. p i) one i1 = two;
+
+// Composition at a function type works pointwise.
+eval hcomp (Nat -> Nat) i1 (\i. \o. succ) succ two; // => succ (succ (succ zero))
+
+// ---- W types: Kan rules via lambda patterns and higher-order holes ---------
+
+axiom W   : forall A : Type. forall B : A -> Type. Type;
+axiom sup : forall A : Type. forall B : A -> Type.
+            forall a : A. (B a -> W A B) -> W A B;
+axiom label : forall A : Type. forall B : A -> Type. W A B -> A;
+rule label ?A ?B (sup ?A ?B ?a ?g) := a;
+
+// Coerce pushes into `sup`. The subtree index b is transported backwards
+// along B over the filler of `a`.
+rule transp (\i. W (?A i) (?B i)) ?phi (sup ?A0 ?B0 ?a ?g) :=
+    sup (A i1) (B i1)
+        (transp A phi a)
+        (\b. transp (\i. W (A i) (B i)) phi
+               (g (transp (\j. B (neg j) (transp (\k. A (min (neg j) k)) (max phi j) a)) phi b)));
+rule hcomp (W ?A ?B) i0 ?u ?x := x;
+
+let leaf : W Bool (\b. Void) := sup Bool (\b. Void) true (\v. absurd (W Bool (\b. Void)) v);
+eval label Bool (\b. Void) (coerce (W Bool (\b. Void)) (W Bool (\b. Void)) (refl Type (W Bool (\b. Void))) leaf); // => true
