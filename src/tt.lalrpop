@@ -1,7 +1,8 @@
 // LALRPOP translation of tt.grammar (the source of truth).
 //
 // Binding power, tightest to loosest:
-//   application (left-assoc)  >  "=" (non-assoc)  >  "->" (right-assoc)
+//   application (left-assoc)  >  "=" (non-assoc)  >  "/\" (right-assoc)
+//   >  "\/" (right-assoc)  >  "->" (right-assoc)
 //
 // Binder forms (\, let-in, forall, exists) are only allowed as the root
 // of a Term; their bodies are full Terms, so they extend maximally to
@@ -49,6 +50,11 @@ extern {
         "Type"   => Token::Type,
         ":="     => Token::Assign,
         "->"     => Token::Arrow,
+        "|->"    => Token::MapsTo,
+        "\\/"    => Token::FaceOr,
+        "/\\"    => Token::FaceAnd,
+        "0"      => Token::Zero,
+        "1"      => Token::One,
         ":"      => Token::Colon,
         ";"      => Token::Semi,
         "."      => Token::Dot,
@@ -130,17 +136,31 @@ Binder: Term = {
         Term::Exists { binder, annot: Some(Box::new(annot)), body: Box::new(body) },
 };
 
-// TermArrow := TermEqual "->" TermArrow | TermEqual;
+// TermArrow := TermOr "->" TermArrow | TermOr;
 //
 // example.tt writes binders on the right of an arrow
 // (`P a (refl A a) -> forall b : A. ...`), so the arrow's right-hand side
 // is a full Term: a binder there extends maximally to the right, which is
-// the standard reading. The left-hand side stays TermEqual, so `->` remains
+// the standard reading. The left-hand side stays TermOr, so `->` remains
 // right-associative and binders still need parentheses on the left.
 TermArrow: Term = {
+    <t:TermOr> => t,
+
+    <l:TermOr> "->" <r:Term> => Term::Arrow(Box::new(l), Box::new(r)),
+};
+
+// TermOr := TermAnd "\/" TermOr | TermAnd;
+TermOr: Term = {
+    <t:TermAnd> => t,
+
+    <l:TermAnd> "\\/" <r:TermOr> => Term::FaceOr(Box::new(l), Box::new(r)),
+};
+
+// TermAnd := TermEqual "/\" TermAnd | TermEqual;
+TermAnd: Term = {
     <t:TermEqual> => t,
 
-    <l:TermEqual> "->" <r:Term> => Term::Arrow(Box::new(l), Box::new(r)),
+    <l:TermEqual> "/\\" <r:TermAnd> => Term::FaceAnd(Box::new(l), Box::new(r)),
 };
 
 // TermEqual := TermApp | TermApp "=" TermApp;   (non-associative)
@@ -155,13 +175,26 @@ TermApp: Term =
     <first:TermAtom> <rest:(<TermAtom>)*> =>
         rest.into_iter().fold(first, |f, arg| Term::App(Box::new(f), Box::new(arg)));
 
-// TermAtom := Ident | "?" Ident | "Type" | "[" Term Annot? "," Term "]" | "(" Term Annot? ")";
+// TermAtom := Ident | "?" Ident | "Type" | "0" | "1" | "[" "]" | "[" SysBranch ("," SysBranch)* "]"
+//           | "[" Term Annot? "," Term "]" | "(" Term Annot? ")";
 TermAtom: Term = {
     <name:Ident> => Term::Var(name),
 
     "?" <name:Ident> => Term::Hole(name),
 
     "Type" => Term::Type,
+
+    "0" => Term::Endpoint(false),
+
+    "1" => Term::Endpoint(true),
+
+    "[" "]" => Term::Sys(Vec::new()),
+
+    "[" <first:SysBranch> <rest:("," <SysBranch>)*> "]" => {
+        let mut bs = vec![first];
+        bs.extend(rest);
+        Term::Sys(bs)
+    },
 
     "[" <fst:Term> <fst_annot:TermAnnotOpt> "," <snd:Term> "]" =>
         Term::Pair { fst: Box::new(fst), fst_annot: fst_annot.map(Box::new), snd: Box::new(snd) },
@@ -171,3 +204,6 @@ TermAtom: Term = {
         None => t,
     },
 };
+
+// SysBranch := Term "|->" Term;
+SysBranch: (Term, Term) = <face:Term> "|->" <body:Term> => (face, body);

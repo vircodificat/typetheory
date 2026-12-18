@@ -46,10 +46,10 @@ rule transp (\i. Unit) ?phi ?x := x;
 rule transp (\i. Bool) ?phi ?x := x;
 rule transp (\i. Nat)  ?phi ?x := x;
 
-rule hcomp Void i0 ?u ?x := x;
-rule hcomp Unit i0 ?u ?x := x;
-rule hcomp Bool i0 ?u ?x := x;
-rule hcomp Nat  i0 ?u ?x := x;
+rule hcomp Void (\i. []) ?x := x;
+rule hcomp Unit (\i. []) ?x := x;
+rule hcomp Bool (\i. []) ?x := x;
+rule hcomp Nat  (\i. []) ?x := x;
 
 ////////////////////////////////////////////////////////////////////////////////
 // Equality as paths
@@ -162,7 +162,7 @@ rule transp (\i. W (?A i) (?B i)) ?phi (sup ?A0 ?B0 ?a ?g) :=
         (transp A phi a)
         (\b. transp (\i. W (A i) (B i)) phi
                (g (transp (\j. B (neg j) (transp (\k. A (min (neg j) k)) (max phi j) a)) phi b)));
-rule hcomp (W ?A ?B) i0 ?u ?x := x;
+rule hcomp (W ?A ?B) (\i. []) ?x := x;
 
 ////////////////////////////////////////////////////////////////////////////////
 // W Examples
@@ -193,7 +193,7 @@ rule iter ?A ?B ?X ?f (node ?A ?B ?a ?g) := f a (\b. iter A B X f (g b));
 rule transp (\i. M (?A i) (?B i)) ?phi (node ?A0 ?B0 ?a ?g) :=
     node (A i1) (B i1) (transp A phi a)
          (\b. transp (\i. M (A i) (B i)) phi (g (transp (\j. B (neg j)) phi b)));
-rule hcomp (M ?A ?B) i0 ?u ?x := x;
+rule hcomp (M ?A ?B) (\i. []) ?x := x;
 
 ////////////////////////////////////////////////////////////////////////////////
 // M Examples

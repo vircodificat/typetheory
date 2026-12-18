@@ -34,30 +34,6 @@ pub static BUILTINS: &[Builtin] = &[
     Builtin { name: "min", ty: "I -> I -> I", arity: 2, reduce: Some(b_min), side: None },
     Builtin { name: "max", ty: "I -> I -> I", arity: 2, reduce: Some(b_max), side: None },
     Builtin {
-        name: "when",
-        ty: "I -> SSet",
-        arity: 1,
-        reduce: Some(b_when),
-        side: None,
-    },
-    Builtin { name: "always", ty: "when i1", arity: 0, reduce: None, side: None },
-    Builtin {
-        name: "or",
-        ty: "forall phi : I. forall psi : I. forall A : when (max phi psi) -> Type. \
-             (forall o : when phi. A always) -> (forall o : when psi. A always) \
-             -> forall o : when (max phi psi). A o",
-        arity: 6,
-        reduce: Some(b_or),
-        side: Some((5, side_or)),
-    },
-    Builtin {
-        name: "never",
-        ty: "forall A : when i0 -> Type. forall o : when i0. A o",
-        arity: 2,
-        reduce: None,
-        side: None,
-    },
-    Builtin {
         name: "PathP",
         ty: "forall A : I -> Type. A i0 -> A i1 -> Type",
         arity: 3,
@@ -73,25 +49,10 @@ pub static BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "hcomp",
-        ty: "forall A : Type. forall phi : I. (I -> when phi -> A) -> A -> A",
+        ty: "forall A : Type. forall phi : I. (I -> A) -> A -> A",
         arity: 4,
         reduce: Some(kan::b_hcomp),
-        side: Some((4, kan::side_hcomp)),
-    },
-    Builtin {
-        name: "hfill",
-        ty: "forall A : Type. forall phi : I. (I -> when phi -> A) -> A -> I -> A",
-        arity: 5,
-        reduce: Some(kan::b_hfill),
-        side: Some((4, kan::side_hfill)),
-    },
-    Builtin {
-        name: "comp",
-        ty: "forall A : I -> Type. forall phi : I. \
-             (forall i : I. when phi -> A i) -> A i0 -> A i1",
-        arity: 4,
-        reduce: Some(kan::b_comp),
-        side: Some((4, kan::side_comp)),
+        side: None,
     },
     Builtin {
         name: "first",
@@ -175,56 +136,6 @@ fn b_max(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
     let a = ival(k, &args[0])?;
     let b = ival(k, &args[1])?;
     Some(Rc::new(V::Formula(a.max(&b))))
-}
-
-fn b_when(_k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
-    Some(Rc::new(V::When(args[0].clone())))
-}
-
-fn always_value() -> Rc<V> {
-    Rc::new(V::Neutral { head: "always".to_string(), spine: Vec::new() })
-}
-
-fn b_or(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
-    let phi = ival(k, &args[0])?;
-    if phi.is_one() {
-        return Some(k.apply(args[3].clone(), always_value()));
-    }
-    let psi = ival(k, &args[1])?;
-    if psi.is_one() {
-        return Some(k.apply(args[4].clone(), always_value()));
-    }
-    None
-}
-
-fn side_or(k: &Kernel, c: &Ctx, args: &[Rc<V>]) -> Result<(), String> {
-    let phi = ival(k, &args[0])
-        .ok_or_else(|| "`or` face arguments must be intervals".to_string())?;
-    let psi = ival(k, &args[1])
-        .ok_or_else(|| "`or` face arguments must be intervals".to_string())?;
-    let alw = always_value();
-    let u = k.apply(args[3].clone(), alw.clone());
-    let v = k.apply(args[4].clone(), alw);
-    let c2 = c.assume(Rc::new(V::Formula(phi.min(&psi))));
-    if k.conv_ctx(&c2, &u, &v) {
-        Ok(())
-    } else {
-        Err(format!(
-            "`or` branches disagree on `min {} {}`: `{}` vs `{}`",
-            paren(k.disp(&args[0])),
-            paren(k.disp(&args[1])),
-            k.disp(&u),
-            k.disp(&v)
-        ))
-    }
-}
-
-fn paren(s: String) -> String {
-    if s.contains(' ') {
-        format!("({})", s)
-    } else {
-        s
-    }
 }
 
 fn b_pathp(_k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {

@@ -1,0 +1,5 @@
+// expect: must not depend on
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+check hcomp Nat (\i. [i = 1 |-> zero]) zero : Nat;

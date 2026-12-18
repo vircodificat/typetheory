@@ -1,2 +1,0 @@
-// expect: has type `SSet`
-let bad : Type := when i1;

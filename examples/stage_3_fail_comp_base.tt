@@ -2,4 +2,4 @@
 axiom Nat  : Type;
 axiom zero : Nat;
 axiom succ : Nat -> Nat;
-check comp (\i. Nat) i1 (\i. \o. zero) (succ zero) : Nat;
+check comp (\i. Nat) (\i. [true |-> zero]) (succ zero) : Nat;

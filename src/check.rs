@@ -49,10 +49,10 @@ pub enum V {
     Pi { binder: String, dom: Rc<V>, cod: Rc<Term>, env: Env },
     Sigma { binder: String, dom: Rc<V>, cod: Rc<Term>, env: Env },
     PathP { line: Rc<V>, left: Rc<V>, right: Rc<V> },
-    When(Rc<V>),
     Formula(Formula),
-    Lam { binder: String, body: Rc<Term>, env: Env, face: Option<Rc<V>> },
+    Lam { binder: String, body: Rc<Term>, env: Env },
     Pair(Rc<V>, Rc<V>),
+    Sys(Vec<(Rc<V>, Rc<V>)>),
     Neutral { head: String, spine: Vec<Elim> },
 }
 
@@ -121,6 +121,8 @@ pub struct Local {
     pub surface: String,
     pub unique: String,
     pub ty: Rc<V>,
+    pub guard: Option<Rc<V>>,
+    pub face_var: bool,
 }
 
 #[derive(Clone)]
@@ -143,7 +145,13 @@ impl Ctx {
 
     pub fn bind_value(&self, surface: &str, unique: String, ty: Rc<V>, value: Rc<V>) -> Ctx {
         let mut locals = self.locals.clone();
-        locals.push(Local { surface: surface.to_string(), unique: unique.clone(), ty });
+        locals.push(Local {
+            surface: surface.to_string(),
+            unique: unique.clone(),
+            ty,
+            guard: None,
+            face_var: false,
+        });
         Ctx {
             env: self.env.extend(&unique, value),
             locals,
@@ -153,13 +161,24 @@ impl Ctx {
 
     pub fn rigid(&self, surface: &str, unique: String, ty: Rc<V>) -> Ctx {
         let r = Rc::new(V::Neutral { head: unique.clone(), spine: Vec::new() });
-        let c = self.bind_value(surface, unique, ty.clone(), r);
-        match &*ty {
-            V::When(phi) => c.assume(phi.clone()),
-            _ => c,
-        }
+        self.bind_value(surface, unique, ty, r)
     }
 
+    pub fn guard_from(&self, start: usize, phi: &Rc<V>) -> Ctx {
+        let mut c = self.clone();
+        for l in c.locals.iter_mut().skip(start) {
+            l.guard = Some(phi.clone());
+        }
+        c
+    }
+
+    pub fn mark_face_from(&self, start: usize) -> Ctx {
+        let mut c = self.clone();
+        for l in c.locals.iter_mut().skip(start) {
+            l.face_var = true;
+        }
+        c
+    }
 }
 
 // ----------------------------------------------------------------- kernel
@@ -320,17 +339,35 @@ impl<'g> Kernel<'g> {
                 self.apply_path(pv, av, env, left, right)
             }
 
-            Term::Lambda { binder, annot, body } => {
-                let face = annot.as_ref().and_then(|a| match &*self.eval(env, a) {
-                    V::When(phi) => Some(phi.clone()),
-                    _ => None,
-                });
-                Rc::new(V::Lam {
-                    binder: binder.clone(),
-                    body: Rc::new((**body).clone()),
-                    env: env.clone(),
-                    face,
-                })
+            Term::Lambda { binder, body, .. } => Rc::new(V::Lam {
+                binder: binder.clone(),
+                body: Rc::new((**body).clone()),
+                env: env.clone(),
+            }),
+
+            Term::Endpoint(b) => Rc::new(V::Formula(if *b { Formula::one() } else { Formula::zero() })),
+
+            Term::FaceAnd(a, b) | Term::FaceOr(a, b) => {
+                let fa = self.face_formula(&self.eval(env, a)).unwrap_or_else(Formula::zero);
+                let fb = self.face_formula(&self.eval(env, b)).unwrap_or_else(Formula::zero);
+                Rc::new(V::Formula(if matches!(t, Term::FaceAnd(..)) { fa.min(&fb) } else { fa.max(&fb) }))
+            }
+
+            Term::Sys(bs) => {
+                let faces: Vec<Rc<V>> = bs.iter().map(|(f, _)| self.eval(env, f)).collect();
+                if let Some(k) = faces
+                    .iter()
+                    .position(|f| self.face_formula(f).is_some_and(|ff| ff.is_one()))
+                {
+                    return self.eval(env, &bs[k].1);
+                }
+                let branches = faces
+                    .into_iter()
+                    .zip(bs)
+                    .filter(|(f, _)| !self.face_formula(f).is_some_and(|ff| ff.is_zero()))
+                    .map(|(f, (_, t))| (f, self.eval(env, t)))
+                    .collect();
+                self.sys(branches)
             }
 
             Term::Let { binder, annot: _, value, body } => {
@@ -385,9 +422,59 @@ impl<'g> Kernel<'g> {
         }
     }
 
+    pub fn sys(&self, branches: Vec<(Rc<V>, Rc<V>)>) -> Rc<V> {
+        let mut out: Vec<(Rc<V>, Rc<V>)> = Vec::new();
+        for (f, v) in branches {
+            let Some(ff) = self.face_formula(&f) else {
+                out.push((f, v));
+                continue;
+            };
+            let ff = Formula::from_clauses(ff.satisfiable_clauses());
+            if ff.is_zero() {
+                continue;
+            }
+            if ff.is_one() {
+                return v;
+            }
+            match &*v {
+                V::Sys(inner) => {
+                    for (g, w) in inner {
+                        let m = match self.face_formula(g) {
+                            Some(gf) => ff.min(&gf),
+                            None => ff.clone(),
+                        };
+                        let m = Formula::from_clauses(m.satisfiable_clauses());
+                        if !m.is_zero() {
+                            out.push((Rc::new(V::Formula(m)), w.clone()));
+                        }
+                    }
+                }
+                _ => out.push((Rc::new(V::Formula(ff)), v)),
+            }
+        }
+        if out.len() == 1 {
+            return out.pop().unwrap().1;
+        }
+        Rc::new(V::Sys(out))
+    }
+
+    fn sys_total(&self, bs: &[(Rc<V>, Rc<V>)]) -> Formula {
+        let mut total = Formula::zero();
+        for (f, _) in bs {
+            if let Some(ff) = self.face_formula(f) {
+                total = total.max(&ff);
+            }
+        }
+        total
+    }
+
     pub fn apply(&self, f: Rc<V>, a: Rc<V>) -> Rc<V> {
         match &*f {
-            V::Lam { binder, body, env, .. } => self.eval(&env.extend(binder, a), body),
+            V::Lam { binder, body, env } => self.eval(&env.extend(binder, a), body),
+
+            V::Sys(bs) => self.sys(
+                bs.iter().map(|(p, v)| (p.clone(), self.apply(v.clone(), a.clone()))).collect(),
+            ),
 
             V::Neutral { head, spine } => {
                 let mut spine = spine.clone();
@@ -402,6 +489,9 @@ impl<'g> Kernel<'g> {
     fn apply_path(&self, pv: Rc<V>, av: Rc<V>, env: &Env, left: &Term, right: &Term) -> Rc<V> {
         if matches!(&*pv, V::Lam { .. }) {
             return self.apply(pv, av);
+        }
+        if matches!(&*pv, V::Sys(_)) {
+            return self.apply_path_value(pv, av, self.eval(env, left), self.eval(env, right));
         }
         if let V::Formula(f) = &*av {
             if f.is_zero() {
@@ -428,6 +518,23 @@ impl<'g> Kernel<'g> {
     pub fn apply_path_value(&self, pv: Rc<V>, av: Rc<V>, left: Rc<V>, right: Rc<V>) -> Rc<V> {
         if matches!(&*pv, V::Lam { .. }) {
             return self.apply(pv, av);
+        }
+        if let V::Sys(bs) = &*pv {
+            return self.sys(
+                bs.iter()
+                    .map(|(p, v)| {
+                        (
+                            p.clone(),
+                            self.apply_path_value(
+                                v.clone(),
+                                av.clone(),
+                                left.clone(),
+                                right.clone(),
+                            ),
+                        )
+                    })
+                    .collect(),
+            );
         }
         if let V::Formula(f) = &*av {
             if f.is_zero() {
@@ -754,11 +861,6 @@ impl<'g> Kernel<'g> {
                 Term::App(Box::new(spine), Box::new(right_t))
             }
 
-            V::When(phi) => {
-                let phi_t = self.quote(phi, scope, mode);
-                Term::App(Box::new(Term::Var("when".to_string())), Box::new(phi_t))
-            }
-
             V::Formula(f) => {
                 if f.is_zero() {
                     return Term::Var("i0".to_string());
@@ -796,25 +898,23 @@ impl<'g> Kernel<'g> {
                 t
             }
 
-            V::Lam { binder, body, env, face: Some(phi) } if !display => {
-                let name = self.binder_name(scope, binder, mode);
-                let annot = Some(Box::new(self.quote(&V::When(phi.clone()), scope, mode)));
-                let body_v = self.eval(&env.extend(binder, self.always_value()), body);
-                let body_t = match (mode, self.face_formula(phi)) {
-                    (Mode::Compare, Some(f)) => {
-                        let mut t = Term::Var("#system".to_string());
-                        for cl in f.satisfiable_clauses() {
-                            let part = self.quote(&self.restrict(&body_v, &cl), scope, mode);
-                            t = Term::App(Box::new(t), Box::new(part));
-                        }
-                        t
-                    }
-                    _ => self.quote(&body_v, scope, mode),
-                };
-                Term::Lambda { binder: name, annot, body: Box::new(body_t) }
+            V::Sys(bs) if mode == Mode::Compare => {
+                let me = Rc::new(V::Sys(bs.clone()));
+                let mut t = Term::Var("#system".to_string());
+                for cl in self.sys_total(bs).satisfiable_clauses() {
+                    let r = self.restrict(&me, &cl);
+                    let part = match &*r {
+                        V::Sys(rbs) => self.quote_sys(rbs, scope, mode),
+                        _ => self.quote(&r, scope, mode),
+                    };
+                    t = Term::App(Box::new(t), Box::new(part));
+                }
+                t
             }
 
-            V::Lam { binder, body, env, .. } => {
+            V::Sys(bs) => self.quote_sys(bs, scope, mode),
+
+            V::Lam { binder, body, env } => {
                 let name = self.binder_name(scope, binder, mode);
                 scope.push((binder.clone(), name.clone()));
                 let rigid = Rc::new(V::Neutral { head: binder.clone(), spine: Vec::new() });
@@ -854,6 +954,51 @@ impl<'g> Kernel<'g> {
                     }
                 }
                 Term::Pair { fst: Box::new(at), fst_annot: None, snd: Box::new(bt) }
+            }
+
+            V::Neutral { head, spine }
+                if display
+                    && head == "hcomp"
+                    && spine.len() >= 4
+                    && spine.iter().all(|e| matches!(e, Elim::App(_))) =>
+            {
+                let args: Vec<Rc<V>> = spine
+                    .iter()
+                    .map(|e| match e {
+                        Elim::App(a) => a.clone(),
+                        Elim::PApp { .. } => unreachable!(),
+                    })
+                    .collect();
+                let hint = match &*args[2] {
+                    V::Lam { binder, .. } => binder.clone(),
+                    _ => "i".to_string(),
+                };
+                let r = self.fresh(&hint);
+                let name = self.binder_name(scope, &hint, mode);
+                let w = self.apply(args[2].clone(), self.rigid_value(&r));
+                scope.push((r, name.clone()));
+                let sys_t = match &*w {
+                    V::Sys(bs) => self.quote_sys(bs, scope, mode),
+                    _ => Term::Sys(vec![(
+                        self.quote_face(&args[1], scope, mode),
+                        self.quote(&w, scope, mode),
+                    )]),
+                };
+                scope.pop();
+                let mut t = Term::App(
+                    Box::new(Term::App(
+                        Box::new(Term::App(
+                            Box::new(Term::Var("hcomp".to_string())),
+                            Box::new(self.quote(&args[0], scope, mode)),
+                        )),
+                        Box::new(Term::Lambda { binder: name, annot: None, body: Box::new(sys_t) }),
+                    )),
+                    Box::new(self.quote(&args[3], scope, mode)),
+                );
+                for a in &args[4..] {
+                    t = Term::App(Box::new(t), Box::new(self.quote(a, scope, mode)));
+                }
+                t
             }
 
             V::Neutral { head, spine } => {
@@ -908,6 +1053,43 @@ impl<'g> Kernel<'g> {
         }
     }
 
+    fn quote_sys(&self, bs: &[(Rc<V>, Rc<V>)], scope: &mut Scope, mode: Mode) -> Term {
+        Term::Sys(
+            bs.iter()
+                .map(|(f, v)| (self.quote_face(f, scope, mode), self.quote(v, scope, mode)))
+                .collect(),
+        )
+    }
+
+    fn quote_face(&self, f: &Rc<V>, scope: &mut Scope, mode: Mode) -> Term {
+        let Some(ff) = self.face_formula(f).filter(|_| mode == Mode::Display) else {
+            return self.quote(f, scope, mode);
+        };
+        let ff = Formula::from_clauses(ff.satisfiable_clauses());
+        if ff.is_zero() {
+            return Term::Var("false".to_string());
+        }
+        if ff.is_one() {
+            return Term::Var("true".to_string());
+        }
+        let mut clauses = ff.clauses.iter().rev().map(|cl| {
+            let mut lits = cl.iter().rev().map(|l| {
+                Term::Eq(
+                    Box::new(self.quote(&l.atom, scope, mode)),
+                    Box::new(Term::Endpoint(!l.neg)),
+                )
+            });
+            let first = lits.next().unwrap();
+            lits.fold(first, |acc, t| Term::FaceAnd(Box::new(t), Box::new(acc)))
+        });
+        let first = clauses.next().unwrap();
+        clauses.fold(first, |acc, t| Term::FaceOr(Box::new(t), Box::new(acc)))
+    }
+
+    pub fn disp_face(&self, f: &Rc<V>) -> String {
+        self.quote_face(f, &mut Vec::new(), Mode::Display).to_string()
+    }
+
     fn quote_lit(&self, l: &crate::interval::Lit, scope: &mut Scope, mode: Mode) -> Term {
         let at = self.quote(&l.atom, scope, mode);
         if l.neg {
@@ -957,10 +1139,6 @@ impl<'g> Kernel<'g> {
             Mode::Roundtrip => self.fresh(binder),
             _ => binder_name(scope, binder, mode),
         }
-    }
-
-    fn always_value(&self) -> Rc<V> {
-        Rc::new(V::Neutral { head: "always".to_string(), spine: Vec::new() })
     }
 
     pub fn conv(&self, a: &Rc<V>, b: &Rc<V>) -> bool {
@@ -1051,10 +1229,18 @@ impl<'g> Kernel<'g> {
 
             Term::Var(x) => {
                 if let Some(l) = c.locals.iter().rev().find(|l| l.surface == *x) {
-                    if matches!(&*l.ty, V::When(_)) {
-                        return Ok((Term::Var("always".to_string()), l.ty.clone()));
+                    if let Some(phi) = &l.guard {
+                        if !self.entails(c, phi) {
+                            return Err(self.fail(c, format!(
+                                "`{}` is only defined on the face `{}`, which does not hold here",
+                                x,
+                                self.disp_face(phi)
+                            )));
+                        }
                     }
                     Ok((Term::Var(l.unique.clone()), l.ty.clone()))
+                } else if KAN_FORMS.contains(&x.as_str()) {
+                    Err(self.fail(c, kan_form_error(x)))
                 } else if let Some(g) = self.g.get(x) {
                     Ok((Term::Var(x.clone()), g.ty.clone()))
                 } else {
@@ -1068,37 +1254,24 @@ impl<'g> Kernel<'g> {
             ))),
 
             Term::App(f, a) => {
-                let (f_e, ft) = self.infer(c, f)?;
-                match &*ft {
-                    V::Pi { binder, dom, cod, env } => {
-                        let a_e = self.check(c, a, dom)?;
-                        let av = self.eval(&c.env, &a_e);
-                        let ty = self.eval(&env.extend(binder, av), cod);
-                        let term = Term::App(Box::new(f_e), Box::new(a_e));
-                        self.run_side_conditions(c, &term)?;
-                        Ok((term, ty))
+                let (head, args) = flatten_spine(t);
+                if let Term::Var(h) = head {
+                    if KAN_FORMS.contains(&h.as_str())
+                        && !c.locals.iter().any(|l| l.surface == *h)
+                    {
+                        let n = kan_form_arity(h);
+                        if args.len() < n {
+                            return Err(self.fail(c, kan_form_error(h)));
+                        }
+                        let (mut term, mut ty) = self.infer_kan(c, h, &args[..n])?;
+                        for extra in &args[n..] {
+                            (term, ty) = self.infer_app(c, term, ty, extra)?;
+                        }
+                        return Ok((term, ty));
                     }
-                    V::PathP { line, left, right } => {
-                        let a_e = self.check(c, a, &self.i_val())?;
-                        let av = self.eval(&c.env, &a_e);
-                        let ty = self.apply(line.clone(), av);
-                        let term = Term::PApp {
-                            path: Box::new(f_e),
-                            arg: Box::new(a_e),
-                            left: Box::new(
-                                self.quote(left, &mut Vec::new(), Mode::Roundtrip),
-                            ),
-                            right: Box::new(
-                                self.quote(right, &mut Vec::new(), Mode::Roundtrip),
-                            ),
-                        };
-                        Ok((term, ty))
-                    }
-                    other => Err(self.fail(c, format!(
-                        "cannot apply a non-function of type `{}`",
-                        self.disp(other)
-                    ))),
                 }
+                let (f_e, ft) = self.infer(c, f)?;
+                self.infer_app(c, f_e, ft, a)
             }
 
             Term::PApp { path, arg, .. } => {
@@ -1129,11 +1302,7 @@ impl<'g> Kernel<'g> {
 
             Term::Arrow(a, b) => {
                 let (a_e, s1) = self.infer_type(c, a)?;
-                let c2 = match &*self.eval(&c.env, &a_e) {
-                    V::When(phi) => c.assume(phi.clone()),
-                    _ => c.clone(),
-                };
-                let (b_e, s2) = self.infer_type(&c2, b)?;
+                let (b_e, s2) = self.infer_type(c, b)?;
                 Ok((Term::Arrow(Box::new(a_e), Box::new(b_e)), sort_value(pi_sort(s1, s2))))
             }
 
@@ -1215,6 +1384,21 @@ impl<'g> Kernel<'g> {
                 "cannot infer the type of a pair; check it against an exists type".to_string(),
             )),
 
+            Term::Sys(_) => Err(self.fail(
+                c,
+                "cannot infer the type of a system; check it against a known type".to_string(),
+            )),
+
+            Term::Endpoint(b) => Ok((
+                Term::Var(if *b { "i1" } else { "i0" }.to_string()),
+                self.i_val(),
+            )),
+
+            Term::FaceAnd(..) | Term::FaceOr(..) => Err(self.fail(
+                c,
+                format!("`{}` is a face; faces may only appear on the left of `|->`", t),
+            )),
+
             Term::Let { binder, annot, value, body } => {
                 let (u, ann_e, v_e, c2) = self.elab_let(c, binder, annot, value)?;
                 let (b_e, ty) = self.infer(&c2, body)?;
@@ -1238,6 +1422,269 @@ impl<'g> Kernel<'g> {
         }
     }
 
+    fn infer_app(
+        &self,
+        c: &Ctx,
+        f_e: Term,
+        ft: Rc<V>,
+        a: &Term,
+    ) -> Result<(Term, Rc<V>), String> {
+        match &*ft {
+            V::Pi { binder, dom, cod, env } => {
+                let a_e = self.check(c, a, dom)?;
+                let av = self.eval(&c.env, &a_e);
+                let ty = self.eval(&env.extend(binder, av), cod);
+                let term = Term::App(Box::new(f_e), Box::new(a_e));
+                self.run_side_conditions(c, &term)?;
+                Ok((term, ty))
+            }
+            V::PathP { line, left, right } => {
+                let a_e = self.check(c, a, &self.i_val())?;
+                let av = self.eval(&c.env, &a_e);
+                let ty = self.apply(line.clone(), av);
+                let term = Term::PApp {
+                    path: Box::new(f_e),
+                    arg: Box::new(a_e),
+                    left: Box::new(self.quote(left, &mut Vec::new(), Mode::Roundtrip)),
+                    right: Box::new(self.quote(right, &mut Vec::new(), Mode::Roundtrip)),
+                };
+                Ok((term, ty))
+            }
+            other => Err(self.fail(c, format!(
+                "cannot apply a non-function of type `{}`",
+                self.disp(other)
+            ))),
+        }
+    }
+
+    fn check_branches(
+        &self,
+        c: &Ctx,
+        bs: &[(Term, Term)],
+        ty: &Rc<V>,
+    ) -> Result<(Vec<(Term, Term)>, Formula), String> {
+        let mut out: Vec<(Term, Term)> = Vec::new();
+        let mut faces: Vec<Rc<V>> = Vec::new();
+        let mut total = Formula::zero();
+        for (f, t) in bs {
+            let f_e = self.check_face(c, f)?;
+            let fv = self.eval(&c.env, &f_e);
+            if let Some(ff) = self.face_formula(&fv) {
+                total = total.max(&ff);
+            }
+            let t_e = self.check(&c.assume(fv.clone()), t, ty)?;
+            out.push((f_e, t_e));
+            faces.push(fv);
+        }
+        if !self.trusted {
+            for k in 0..out.len() {
+                for l in (k + 1)..out.len() {
+                    let c2 = c.assume(faces[k].clone()).assume(faces[l].clone());
+                    let vk = self.eval(&c.env, &out[k].1);
+                    let vl = self.eval(&c.env, &out[l].1);
+                    if !self.conv_ctx(&c2, &vk, &vl) {
+                        let both = match (self.face_formula(&faces[k]), self.face_formula(&faces[l])) {
+                            (Some(a), Some(b)) => Rc::new(V::Formula(a.min(&b))),
+                            _ => faces[k].clone(),
+                        };
+                        return Err(self.fail(c, format!(
+                            "system branches disagree on `{}`: `{}` vs `{}`",
+                            self.disp_face(&both),
+                            self.disp(&vk),
+                            self.disp(&vl)
+                        )));
+                    }
+                }
+            }
+        }
+        Ok((out, total))
+    }
+
+    fn check_face(&self, c: &Ctx, f: &Term) -> Result<Term, String> {
+        match f {
+            Term::Var(x) if x == "true" => Ok(Term::Var("i1".to_string())),
+            Term::Var(x) if x == "false" => Ok(Term::Var("i0".to_string())),
+            Term::FaceAnd(a, b) => {
+                Ok(app_terms("min", &[self.check_face(c, a)?, self.check_face(c, b)?]))
+            }
+            Term::FaceOr(a, b) => {
+                Ok(app_terms("max", &[self.check_face(c, a)?, self.check_face(c, b)?]))
+            }
+            Term::Eq(r, e) => match &**e {
+                Term::Endpoint(one) => {
+                    let r_e = self.check(c, r, &self.i_val())?;
+                    Ok(if *one { r_e } else { app_terms("neg", &[r_e]) })
+                }
+                _ => Err(self.fail(c, format!(
+                    "face `{}` must have the form `r = 0` or `r = 1`",
+                    f
+                ))),
+            },
+            Term::Var(x) => match c.locals.iter().rev().find(|l| l.surface == *x) {
+                Some(l) if l.face_var => Ok(Term::Var(l.unique.clone())),
+                Some(l) if self.conv(&l.ty, &self.i_val()) => Err(self.fail(c, format!(
+                    "`{}` is an interval, not a face; write `{} = 0` or `{} = 1`",
+                    x, x, x
+                ))),
+                _ => Err(self.fail(c, not_a_face(f))),
+            },
+            _ => Err(self.fail(c, not_a_face(f))),
+        }
+    }
+
+    fn check_kan_system(
+        &self,
+        c: &Ctx,
+        name: &str,
+        s: &Term,
+        fam: &dyn Fn(&Rc<V>) -> Rc<V>,
+    ) -> Result<(String, Vec<(Term, Term)>, Term, Rc<V>), String> {
+        let (binder, annot, bs) = match s {
+            Term::Lambda { binder, annot, body } => match &**body {
+                Term::Sys(bs) => (binder, annot, bs),
+                _ => return Err(self.fail(c, kan_form_error(name))),
+            },
+            _ => return Err(self.fail(c, kan_form_error(name))),
+        };
+        if let Some(ann) = annot {
+            let (ann_e, _) = self.infer_type(c, ann)?;
+            if !self.conv(&self.eval(&c.env, &ann_e), &self.i_val()) {
+                return Err(self.fail(c, kan_form_error(name)));
+            }
+        }
+        let u = self.fresh(binder);
+        let c_i = c.rigid(binder, u.clone(), self.i_val());
+        let ty_i = fam(&self.rigid_value(&u));
+        let (branches, total) = self.check_branches(&c_i, bs, &ty_i)?;
+        for (f_e, _) in &branches {
+            if occurs(&u, f_e) {
+                return Err(self.fail(c, format!(
+                    "system face `{}` must not depend on `{}`",
+                    self.disp_face(&self.eval(&c_i.env, f_e)),
+                    binder
+                )));
+            }
+        }
+        let mut phi_t: Option<Term> = None;
+        for (f_e, _) in &branches {
+            phi_t = Some(match phi_t {
+                None => f_e.clone(),
+                Some(acc) => app_terms("max", &[acc, f_e.clone()]),
+            });
+        }
+        let phi_t = phi_t.unwrap_or_else(|| Term::Var("i0".to_string()));
+        Ok((u, branches, phi_t, Rc::new(V::Formula(total))))
+    }
+
+    fn check_kan_base(
+        &self,
+        c: &Ctx,
+        name: &str,
+        system: &Term,
+        phi: &Rc<V>,
+        base: &Term,
+    ) -> Result<(), String> {
+        if self.trusted {
+            return Ok(());
+        }
+        let sv = self.eval(&c.env, system);
+        let s0 = self.apply(sv, Rc::new(V::Formula(Formula::zero())));
+        let bv = self.eval(&c.env, base);
+        if self.conv_ctx(&c.assume(phi.clone()), &s0, &bv) {
+            Ok(())
+        } else {
+            Err(self.fail(c, format!(
+                "`{}` base does not match the system on `{}`",
+                name,
+                self.disp_face(phi)
+            )))
+        }
+    }
+
+    fn infer_kan(&self, c: &Ctx, name: &str, args: &[&Term]) -> Result<(Term, Rc<V>), String> {
+        match name {
+            "hcomp" | "hfill" => {
+                let a_e = self.check(c, args[0], &Rc::new(V::Type))?;
+                let av = self.eval(&c.env, &a_e);
+                let av2 = av.clone();
+                let (u, branches, phi_t, phi) =
+                    self.check_kan_system(c, name, args[1], &move |_| av2.clone())?;
+                let a0_e = self.check(c, args[2], &av)?;
+                let system = Term::Lambda {
+                    binder: u.clone(),
+                    annot: None,
+                    body: Box::new(Term::Sys(branches.clone())),
+                };
+                self.check_kan_base(c, name, &system, &phi, &a0_e)?;
+                if name == "hcomp" {
+                    return Ok((app_terms("hcomp", &[a_e, phi_t, system, a0_e]), av));
+                }
+                let r_e = self.check(c, args[3], &self.i_val())?;
+                let j = self.fresh("j");
+                let r_min_j = app_terms("min", &[r_e.clone(), Term::Var(j.clone())]);
+                let neg_r = app_terms("neg", &[r_e]);
+                let mut filled: Vec<(Term, Term)> = branches
+                    .iter()
+                    .map(|(f, t)| (f.clone(), subst_term(t, &u, &r_min_j)))
+                    .collect();
+                filled.push((neg_r.clone(), a0_e.clone()));
+                let psi = app_terms("max", &[phi_t, neg_r]);
+                let fill_system = Term::Lambda {
+                    binder: j,
+                    annot: None,
+                    body: Box::new(Term::Sys(filled)),
+                };
+                Ok((app_terms("hcomp", &[a_e, psi, fill_system, a0_e]), av))
+            }
+            "comp" => {
+                let line_ty = Rc::new(V::Pi {
+                    binder: "_".to_string(),
+                    dom: self.i_val(),
+                    cod: Rc::new(Term::Type),
+                    env: Env::default(),
+                });
+                let l_e = self.check(c, args[0], &line_ty)?;
+                let lv = self.eval(&c.env, &l_e);
+                let lv2 = lv.clone();
+                let (u, branches, phi_t, phi) =
+                    self.check_kan_system(c, name, args[1], &move |i| self.apply(lv2.clone(), i.clone()))?;
+                let a0_ty = self.apply(lv.clone(), Rc::new(V::Formula(Formula::zero())));
+                let a0_e = self.check(c, args[2], &a0_ty)?;
+                let system = Term::Lambda {
+                    binder: u.clone(),
+                    annot: None,
+                    body: Box::new(Term::Sys(branches.clone())),
+                };
+                self.check_kan_base(c, name, &system, &phi, &a0_e)?;
+                let moved: Vec<(Term, Term)> = branches
+                    .into_iter()
+                    .map(|(f, t)| {
+                        let j = self.fresh("j");
+                        let line = Term::Lambda {
+                            binder: j.clone(),
+                            annot: None,
+                            body: Box::new(Term::App(
+                                Box::new(l_e.clone()),
+                                Box::new(app_terms("max", &[Term::Var(u.clone()), Term::Var(j)])),
+                            )),
+                        };
+                        (f, app_terms("transp", &[line, Term::Var(u.clone()), t]))
+                    })
+                    .collect();
+                let comp_system = Term::Lambda {
+                    binder: u,
+                    annot: None,
+                    body: Box::new(Term::Sys(moved)),
+                };
+                let lid_ty = Term::App(Box::new(l_e.clone()), Box::new(Term::Var("i1".to_string())));
+                let base = app_terms("transp", &[l_e, Term::Var("i0".to_string()), a0_e]);
+                let ty = self.apply(lv, Rc::new(V::Formula(Formula::one())));
+                Ok((app_terms("hcomp", &[lid_ty, phi_t, comp_system, base]), ty))
+            }
+            _ => unreachable!(),
+        }
+    }
+
     pub fn check(&self, c: &Ctx, t: &Term, ty: &Rc<V>) -> Result<Term, String> {
         match t {
             Term::Lambda { binder, annot, body } => match &**ty {
@@ -1257,13 +1704,7 @@ impl<'g> Kernel<'g> {
                     let codv = self.eval(&env.extend(pb, self.rigid_value(&u)), cod);
                     let c2 = c.rigid(binder, u.clone(), dom.clone());
                     let body_e = self.check(&c2, body, &codv)?;
-                    let face_annot = match &**dom {
-                        V::When(_) => {
-                            Some(Box::new(self.quote(dom, &mut Vec::new(), Mode::Roundtrip)))
-                        }
-                        _ => None,
-                    };
-                    Ok(Term::Lambda { binder: u, annot: face_annot, body: Box::new(body_e) })
+                    Ok(Term::Lambda { binder: u, annot: None, body: Box::new(body_e) })
                 }
                 V::PathP { line, left, right } => {
                     if let Some(ann) = annot {
@@ -1363,33 +1804,22 @@ impl<'g> Kernel<'g> {
                 }
             }
 
-            _ if matches!(&**ty, V::When(_)) => {
-                let psi = match &**ty {
-                    V::When(psi) => psi.clone(),
-                    _ => unreachable!(),
-                };
-                let (_, it) = self.infer(c, t)?;
-                if !matches!(&*it, V::When(_)) {
+            Term::Sys(bs) => {
+                let (branches, total) = self.check_branches(c, bs, ty)?;
+                let total = Rc::new(V::Formula(total));
+                if !self.entails(c, &total) {
                     return Err(self.fail(c, format!(
-                        "type mismatch: expected `{}`, but `{}` has type `{}`",
-                        self.disp(ty),
-                        t,
-                        self.disp(&it)
+                        "system faces `{}` do not cover the context",
+                        self.disp_face(&total)
                     )));
                 }
-                if !self.entails(c, &psi) {
-                    return Err(self.fail(
-                        c,
-                        format!("face `{}` does not hold here", self.disp(&psi)),
-                    ));
-                }
-                Ok(Term::Var("always".to_string()))
+                Ok(Term::Sys(branches))
             }
 
             _ => {
                 let (t_e, it) = self.infer(c, t)?;
                 if self.conv_ctx(c, &it, ty) {
-                    Ok(self.eta_partial(t_e, ty))
+                    Ok(t_e)
                 } else {
                     Err(self.fail(c, format!(
                         "type mismatch: expected `{}`, but `{}` has type `{}`",
@@ -1430,8 +1860,7 @@ impl<'g> Kernel<'g> {
                 Ok(sigma_sort(s1, s2))
             }
             V::PathP { .. } => Ok(Sort::Type),
-            V::When(_) => Ok(Sort::SSet),
-            V::Formula(_) | V::Lam { .. } | V::Pair(..) => {
+            V::Formula(_) | V::Lam { .. } | V::Pair(..) | V::Sys(_) => {
                 Err(format!("`{}` is not a type", self.disp(v)))
             }
             V::Neutral { head, spine } => {
@@ -1669,6 +2098,14 @@ impl<'g> Kernel<'g> {
                         Ok((term, c2))
                     }
                     Term::Var(h) => {
+                        let owned: Vec<Term>;
+                        let args: Vec<(bool, &Term)> = if h == "hcomp" {
+                            let surface: Vec<&Term> = args.iter().map(|(_, a)| *a).collect();
+                            owned = self.hcomp_pattern_args(&surface)?;
+                            owned.iter().map(|t| (false, t)).collect()
+                        } else {
+                            args
+                        };
                         let mismatch = |cur: &Rc<V>| {
                             format!(
                                 "pattern `{}` has type `{}`, but `{}` was expected",
@@ -1719,6 +2156,8 @@ impl<'g> Kernel<'g> {
                 let (b_e, _) = self.infer(c, b)?;
                 Ok((Term::Eq(Box::new(a_e), Box::new(b_e)), c.clone()))
             }
+
+            Term::Sys(_) => Err("not a pattern: system".to_string()),
 
             Term::Pair { fst, snd, .. } => match &**ty {
                 V::Sigma { binder, dom, cod, env } => {
@@ -1797,6 +2236,12 @@ impl<'g> Kernel<'g> {
                 Term::Pair { fst: f1, snd: s1, .. },
                 Term::Pair { fst: f2, snd: s2, .. },
             ) => self.unify(f1, f2, sols) && self.unify(s1, s2, sols),
+            (Term::Sys(b1), Term::Sys(b2)) => {
+                b1.len() == b2.len()
+                    && b1.iter().zip(b2).all(|((f1, t1), (f2, t2))| {
+                        self.unify(f1, f2, sols) && self.unify(t1, t2, sols)
+                    })
+            }
             _ => false,
         }
     }
@@ -1885,11 +2330,23 @@ impl<'g> Kernel<'g> {
         let mut c = c0.clone();
         let mut cur = g.ty.clone();
         let mut cur_term = Term::Var(h.to_string());
-        for (_, q) in args {
+        let mut guard_face: Option<Rc<V>> = None;
+        for (idx, (_, q)) in args.iter().enumerate() {
             let next = match &*cur {
                 V::Pi { binder, dom, cod, env } => {
+                    let before = c.locals.len();
                     let (q_e, c2) = self.check_pattern(&c, q, dom, lam)?;
                     let qv = self.pat_value(&c2, &q_e);
+                    let c2 = match (h == "hcomp" && idx == 2, &guard_face) {
+                        (true, Some(phi)) => c2.guard_from(before, phi),
+                        _ => c2,
+                    };
+                    let c2 = if h == "hcomp" && idx == 1 {
+                        guard_face = Some(qv.clone());
+                        c2.mark_face_from(before)
+                    } else {
+                        c2
+                    };
                     let next_ty = self.eval(&env.extend(binder, qv), cod);
                     c = c2;
                     cur_term = Term::App(Box::new(cur_term), Box::new(q_e));
@@ -1925,56 +2382,37 @@ impl<'g> Kernel<'g> {
         self.eval(&c.env, &holes_to_vars(p))
     }
 
-    fn has_partial_domain(&self, ty: &Rc<V>) -> bool {
-        match &**ty {
-            V::Pi { binder, dom, cod, env } => {
-                matches!(&**dom, V::When(_)) || {
-                    let r = self.rigid_value(&self.fresh(binder));
-                    self.has_partial_domain(&self.eval(&env.extend(binder, r), cod))
-                }
-            }
-            _ => false,
+    fn hcomp_pattern_args(&self, args: &[&Term]) -> Result<Vec<Term>, String> {
+        if args.len() < 3 {
+            return Err(
+                "not a pattern: `hcomp` must be applied to a type, a system `\\i. [...]`, and a base"
+                    .to_string(),
+            );
         }
-    }
-
-    fn eta_partial(&self, t: Term, ty: &Rc<V>) -> Term {
-        let V::Pi { binder, dom, cod, env } = &**ty else {
-            return t;
+        let (binder, bs) = match args[1] {
+            Term::Lambda { binder, annot: None, body } => match &**body {
+                Term::Sys(bs) => (binder, bs),
+                _ => return Err("not a pattern: `hcomp` needs a system `\\i. [...]`".to_string()),
+            },
+            _ => return Err("not a pattern: `hcomp` needs a system `\\i. [...]`".to_string()),
         };
-        if !self.has_partial_domain(ty) {
-            return t;
-        }
-        let u = self.fresh(if binder == "_" { "o" } else { binder });
-        let codv = self.eval(&env.extend(binder, self.rigid_value(&u)), cod);
-        let (arg, annot) = match &**dom {
-            V::When(_) => (
-                Term::Var("always".to_string()),
-                Some(Box::new(self.quote(dom, &mut Vec::new(), Mode::Roundtrip))),
+        let (face, system) = match bs.as_slice() {
+            [] => (Term::Var("i0".to_string()), Term::Hole(self.fresh("_system"))),
+            [(f @ Term::Hole(_), b)] => (
+                f.clone(),
+                Term::Lambda { binder: binder.clone(), annot: None, body: Box::new(b.clone()) },
             ),
-            _ => (Term::Var(u.clone()), None),
+            [_] => {
+                return Err("not a pattern: the face of a system pattern must be a hole `?phi`"
+                    .to_string())
+            }
+            _ => {
+                return Err("not a pattern: a system pattern has at most one branch".to_string())
+            }
         };
-        let body = self.eta_partial(Term::App(Box::new(t), Box::new(arg)), &codv);
-        Term::Lambda { binder: u, annot, body: Box::new(body) }
-    }
-
-    fn unheld_face(&self, c: &Ctx, ty: &Rc<V>) -> Option<Rc<V>> {
-        match &**ty {
-            V::When(phi) => (!self.entails(c, phi)).then(|| phi.clone()),
-            V::Pi { binder, dom, cod, env } => {
-                let u = self.fresh(binder);
-                let codv = self.eval(&env.extend(binder, self.rigid_value(&u)), cod);
-                self.unheld_face(&c.rigid(binder, u, dom.clone()), &codv)
-            }
-            V::Sigma { binder, dom, cod, env } => {
-                if let Some(phi) = self.unheld_face(c, dom) {
-                    return Some(phi);
-                }
-                let u = self.fresh(binder);
-                let codv = self.eval(&env.extend(binder, self.rigid_value(&u)), cod);
-                self.unheld_face(&c.rigid(binder, u, dom.clone()), &codv)
-            }
-            _ => None,
-        }
+        let mut out = vec![args[0].clone(), face, system];
+        out.extend(args[2..].iter().map(|a| (*a).clone()));
+        Ok(out)
     }
 
     fn run_side_conditions(&self, c: &Ctx, t: &Term) -> Result<(), String> {
@@ -2014,16 +2452,7 @@ pub fn elaborate(
                 let k = Kernel::new(g);
                 let (ty_e, _) = k.infer_type(&Ctx::new(), &ty)?;
                 goals.extend(k.take_goals());
-                let tyv = k.eval(&Env::default(), &ty_e);
-                if let Some(phi) = k.unheld_face(&Ctx::new(), &tyv) {
-                    return Err(format!(
-                        "axiom `{}` would assert the face `{}`, which does not hold; \
-                         a face can only be assumed by binding a variable of type `when phi`",
-                        name,
-                        k.disp(&phi)
-                    ));
-                }
-                tyv
+                k.eval(&Env::default(), &ty_e)
             };
             g.insert(Global {
                 name: name.clone(),
@@ -2067,7 +2496,14 @@ pub fn elaborate(
                     let mut cur = gl.ty.clone();
                     let mut c = Ctx::new();
                     let mut pats = Vec::new();
-                    for p in &patterns {
+                    let surface: Vec<Term> = if name == "hcomp" {
+                        let refs: Vec<&Term> = patterns.iter().collect();
+                        k.hcomp_pattern_args(&refs)?
+                    } else {
+                        patterns.clone()
+                    };
+                    let mut guard_face: Option<Rc<V>> = None;
+                    for (idx, p) in surface.iter().enumerate() {
                         let (binder, dom, cod, env) = match &*cur {
                             V::Pi { binder, dom, cod, env } => {
                                 (binder.clone(), dom.clone(), cod.clone(), env.clone())
@@ -2080,8 +2516,19 @@ pub fn elaborate(
                                 ))
                             }
                         };
+                        let before = c.locals.len();
                         let (p_e, c2) = k.check_pattern(&c, p, &dom, &[])?;
                         let pv = k.pat_value(&c2, &p_e);
+                        let c2 = match (name == "hcomp" && idx == 2, &guard_face) {
+                            (true, Some(phi)) => c2.guard_from(before, phi),
+                            _ => c2,
+                        };
+                        let c2 = if name == "hcomp" && idx == 1 {
+                            guard_face = Some(pv.clone());
+                            c2.mark_face_from(before)
+                        } else {
+                            c2
+                        };
                         cur = k.eval(&env.extend(&binder, pv), &cod);
                         c = c2;
                         pats.push(p_e);
@@ -2124,6 +2571,35 @@ pub fn elaborate(
 }
 
 // ---------------------------------------------------------------- helpers
+
+const KAN_FORMS: &[&str] = &["hcomp", "hfill", "comp"];
+
+fn kan_form_arity(name: &str) -> usize {
+    if name == "hfill" { 4 } else { 3 }
+}
+
+fn kan_form_error(name: &str) -> String {
+    match name {
+        "hfill" => "`hfill` must be applied to a type, a system `\\i. [...]`, a base, and an interval".to_string(),
+        "comp" => "`comp` must be applied to a line of types, a system `\\i. [...]`, and a base".to_string(),
+        _ => format!("`{}` must be applied to a type, a system `\\i. [...]`, and a base", name),
+    }
+}
+
+fn not_a_face(f: &Term) -> String {
+    format!(
+        "`{}` is not a face; faces are `true`, `false`, `r = 0`, `r = 1`, `/\\` and `\\/`",
+        f
+    )
+}
+
+fn app_terms(head: &str, args: &[Term]) -> Term {
+    let mut t = Term::Var(head.to_string());
+    for a in args {
+        t = Term::App(Box::new(t), Box::new(a.clone()));
+    }
+    t
+}
 
 fn strip_unique(name: &str) -> &str {
     name.split('@').next().unwrap_or(name)
@@ -2228,6 +2704,15 @@ fn holes_to_vars(t: &Term) -> Term {
         Term::Ascribe(t, ann) => {
             Term::Ascribe(Box::new(holes_to_vars(t)), ann.clone())
         }
+        Term::Sys(bs) => Term::Sys(
+            bs.iter().map(|(f, b)| (holes_to_vars(f), holes_to_vars(b))).collect(),
+        ),
+        Term::FaceAnd(a, b) => {
+            Term::FaceAnd(Box::new(holes_to_vars(a)), Box::new(holes_to_vars(b)))
+        }
+        Term::FaceOr(a, b) => {
+            Term::FaceOr(Box::new(holes_to_vars(a)), Box::new(holes_to_vars(b)))
+        }
         other => other.clone(),
     }
 }
@@ -2236,8 +2721,10 @@ fn holes_to_vars(t: &Term) -> Term {
 fn occurs(name: &str, t: &Term) -> bool {
     match t {
         Term::Var(x) => x == name,
-        Term::Type | Term::Hole(_) => false,
-        Term::App(f, a) => occurs(name, f) || occurs(name, a),
+        Term::Type | Term::Hole(_) | Term::Endpoint(_) => false,
+        Term::App(f, a) | Term::FaceAnd(f, a) | Term::FaceOr(f, a) => {
+            occurs(name, f) || occurs(name, a)
+        }
         Term::PApp { path, arg, left, right } => {
             occurs(name, path)
                 || occurs(name, arg)
@@ -2263,6 +2750,7 @@ fn occurs(name: &str, t: &Term) -> bool {
                 || occurs(name, snd)
                 || fst_annot.as_deref().map(|a| occurs(name, a)).unwrap_or(false)
         }
+        Term::Sys(bs) => bs.iter().any(|(f, b)| occurs(name, f) || occurs(name, b)),
     }
 }
 
@@ -2276,7 +2764,11 @@ fn miller_error(p: &Term) -> String {
 fn has_hole(t: &Term) -> bool {
     match t {
         Term::Hole(_) => true,
-        Term::App(f, a) | Term::Eq(f, a) | Term::Arrow(f, a) => has_hole(f) || has_hole(a),
+        Term::App(f, a)
+        | Term::Eq(f, a)
+        | Term::Arrow(f, a)
+        | Term::FaceAnd(f, a)
+        | Term::FaceOr(f, a) => has_hole(f) || has_hole(a),
         Term::PApp { path, arg, left, right } => {
             has_hole(path) || has_hole(arg) || has_hole(left) || has_hole(right)
         }
@@ -2296,7 +2788,8 @@ fn has_hole(t: &Term) -> bool {
                 || has_hole(snd)
                 || fst_annot.as_deref().map(has_hole).unwrap_or(false)
         }
-        Term::Var(_) | Term::Type => false,
+        Term::Sys(bs) => bs.iter().any(|(f, b)| has_hole(f) || has_hole(b)),
+        Term::Var(_) | Term::Type | Term::Endpoint(_) => false,
     }
 }
 
@@ -2311,7 +2804,9 @@ fn hole_occurs(h: &str, t: &Term) -> bool {
                 || hole_occurs(h, left)
                 || hole_occurs(h, right)
         }
-        Term::Eq(f, a) | Term::Arrow(f, a) => hole_occurs(h, f) || hole_occurs(h, a),
+        Term::Eq(f, a) | Term::Arrow(f, a) | Term::FaceAnd(f, a) | Term::FaceOr(f, a) => {
+            hole_occurs(h, f) || hole_occurs(h, a)
+        }
         Term::Ascribe(t, ty) => hole_occurs(h, t) || hole_occurs(h, ty),
         Term::Lambda { annot, body, .. }
         | Term::Forall { annot, body, .. }
@@ -2329,7 +2824,8 @@ fn hole_occurs(h: &str, t: &Term) -> bool {
                 || hole_occurs(h, snd)
                 || fst_annot.as_deref().map(|a| hole_occurs(h, a)).unwrap_or(false)
         }
-        Term::Var(_) | Term::Type => false,
+        Term::Sys(bs) => bs.iter().any(|(f, b)| hole_occurs(h, f) || hole_occurs(h, b)),
+        Term::Var(_) | Term::Type | Term::Endpoint(_) => false,
     }
 }
 
@@ -2343,8 +2839,12 @@ fn free_vars(t: &Term) -> Vec<String> {
                     out.push(x.clone());
                 }
             }
-            Term::Hole(_) | Term::Type => {}
-            Term::App(f, a) | Term::Eq(f, a) | Term::Arrow(f, a) => {
+            Term::Hole(_) | Term::Type | Term::Endpoint(_) => {}
+            Term::App(f, a)
+            | Term::Eq(f, a)
+            | Term::Arrow(f, a)
+            | Term::FaceAnd(f, a)
+            | Term::FaceOr(f, a) => {
                 go(f, bound, out);
                 go(a, bound, out);
             }
@@ -2384,6 +2884,12 @@ fn free_vars(t: &Term) -> Vec<String> {
                 }
                 go(snd, bound, out);
             }
+            Term::Sys(bs) => {
+                for (f, b) in bs {
+                    go(f, bound, out);
+                    go(b, bound, out);
+                }
+            }
         }
     }
     go(t, &[], &mut out);
@@ -2413,7 +2919,15 @@ fn subst_term(t: &Term, x: &str, replacement: &Term) -> Term {
                 t.clone()
             }
         }
-        Term::Hole(_) | Term::Type => t.clone(),
+        Term::Hole(_) | Term::Type | Term::Endpoint(_) => t.clone(),
+        Term::FaceAnd(f, a) => Term::FaceAnd(
+            Box::new(subst_term(f, x, replacement)),
+            Box::new(subst_term(a, x, replacement)),
+        ),
+        Term::FaceOr(f, a) => Term::FaceOr(
+            Box::new(subst_term(f, x, replacement)),
+            Box::new(subst_term(a, x, replacement)),
+        ),
         Term::App(f, a) => Term::App(
             Box::new(subst_term(f, x, replacement)),
             Box::new(subst_term(a, x, replacement)),
@@ -2481,6 +2995,11 @@ fn subst_term(t: &Term, x: &str, replacement: &Term) -> Term {
             fst_annot: fst_annot.as_ref().map(|a| Box::new(subst_term(a, x, replacement))),
             snd: Box::new(subst_term(snd, x, replacement)),
         },
+        Term::Sys(bs) => Term::Sys(
+            bs.iter()
+                .map(|(f, b)| (subst_term(f, x, replacement), subst_term(b, x, replacement)))
+                .collect(),
+        ),
     }
 }
 
@@ -2531,27 +3050,6 @@ mod tests {
             elaborate(&mut g, s, &mut goals).expect("checks");
         }
         g
-    }
-
-    #[test]
-    fn probe_eta() {
-        let g = kernel(
-            "axiom Nat : Type; \
-             axiom u : forall i : I. when i -> Nat; \
-             axiom Q : (forall i : I. when i -> Nat) -> Type;",
-        );
-        let k = Kernel::new(&g);
-        let parse = |s: &str| crate::tt::TermParser::new().parse(crate::lexer::Lexer::new(s)).unwrap();
-        let (t1, _) = k.infer(&Ctx::new(), &parse("u")).unwrap();
-        let v1 = k.eval(&Env::default(), &t1);
-        let t2 = parse("((\\i. \\o. u i o) : forall i : I. when i -> Nat)");
-        let (_, t2ty) = k.infer(&Ctx::new(), &t2).unwrap();
-        eprintln!("t2 type: {}", k.disp(&t2ty));
-        let t2e = k.check(&Ctx::new(), &parse("\\i. \\o. u i o"), &t2ty).unwrap();
-        let v2 = k.eval(&Env::default(), &t2e);
-        eprintln!("Q-u-arg quote: {}", k.disp(&v1));
-        eprintln!("lambda quote (compare): {:?}", k.conv(&v1, &v2));
-        eprintln!("quote2: {}", k.disp(&v2));
     }
 
     #[test]
@@ -2672,106 +3170,146 @@ mod tests {
         assert!(k.entails(&c_zero, &excluded));
     }
 
-    #[test]
-    fn conv_ctx_under_face() {
-        let g = kernel(
-            "axiom Nat : Type; \
-             axiom zero : Nat; \
-             axiom succ : Nat -> Nat; \
-             let ends : forall i : I. when (max (neg i) i) -> Nat := \
-                 \\i. or (neg i) i (\\o. Nat) (\\o. zero) (\\o. succ zero);",
-        );
-        let k = Kernel::new(&g);
-        let i = rigid("i");
-        let ends_i_always = k.eval(
-            &Env::default(),
-            &crate::tt::TermParser::new()
-                .parse(crate::lexer::Lexer::new("ends i always"))
-                .expect("parses"),
-        );
-        let zero = k.eval(
-            &Env::default(),
-            &crate::tt::TermParser::new()
-                .parse(crate::lexer::Lexer::new("zero"))
-                .expect("parses"),
-        );
-        assert!(!k.conv(&zero, &ends_i_always));
-        let c = Ctx::new().assume(Rc::new(V::Formula(Formula::atom(&k, i).neg())));
-        assert!(k.conv_ctx(&c, &zero, &ends_i_always));
-    }
-
-    #[test]
-    fn partial_elements_compare_under_their_face() {
-        kernel(
-            "axiom Nat : Type; \
-             axiom zero : Nat; \
-             axiom succ : Nat -> Nat; \
-             axiom p : zero = succ zero; \
-             axiom P : forall i : I. (when i -> Nat) -> Type; \
-             check (\\i : I. \\x : P i (\\o. p i). (x : P i (\\o. succ zero))) \
-                 : forall i : I. P i (\\o. p i) -> P i (\\o. succ zero);",
-        );
-        let stmts = crate::tt::ProofParser::new()
-            .parse(Lexer::new(
-                "axiom Nat : Type; \
-                 axiom zero : Nat; \
-                 axiom succ : Nat -> Nat; \
-                 axiom P : forall i : I. (when i -> Nat) -> Type; \
-                 check (\\i : I. \\x : P i (\\o. zero). (x : P i (\\o. succ zero))) \
-                     : forall i : I. P i (\\o. zero) -> P i (\\o. succ zero);",
-            ))
-            .expect("parses");
+    fn fails(src: &str) -> String {
+        let stmts = crate::tt::ProofParser::new().parse(Lexer::new(src)).expect("parses");
         let mut g = Globals::with_builtins();
         let mut goals = Vec::new();
-        let results: Vec<_> =
-            stmts.into_iter().map(|s| elaborate(&mut g, s, &mut goals)).collect();
-        assert!(results.last().unwrap().is_err());
-    }
-
-    #[test]
-    fn partial_elements_are_eta_expanded() {
-        kernel(
-            "axiom Nat : Type; \
-             axiom u : forall i : I. when i -> Nat; \
-             axiom Q : (forall i : I. when i -> Nat) -> Type; \
-             check (\\x : Q u. (x : Q (\\i. \\o. u i o))) : Q u -> Q u;",
-        );
-    }
-
-    #[test]
-    fn arrow_assumes_its_face() {
-        kernel(
-            "axiom Nat : Type; \
-             axiom zero : Nat; \
-             axiom succ : Nat -> Nat; \
-             let ends : forall i : I. when (max (neg i) i) -> Nat := \
-                 \\i. or (neg i) i (\\o. Nat) (\\o. zero) (\\o. succ zero); \
-             check (forall i : I. when (neg i) -> ends i always = zero) : SSet;",
-        );
-    }
-
-    #[test]
-    fn axiom_of_unheld_face_is_rejected() {
-        for src in ["axiom b : when i0;", "axiom h : forall i : I. when i;"] {
-            let stmts = crate::tt::ProofParser::new().parse(Lexer::new(src)).expect("parses");
-            let mut g = Globals::with_builtins();
-            let mut goals = Vec::new();
-            let r = elaborate(&mut g, stmts.into_iter().next().unwrap(), &mut goals);
-            assert!(r.unwrap_err().contains("would assert the face"));
+        for st in stmts {
+            if let Err(e) = elaborate(&mut g, st, &mut goals) {
+                return e;
+            }
         }
-        kernel("axiom h : forall i : I. when i -> when i; axiom t : when i1;");
+        panic!("expected an error");
+    }
+
+    const NAT: &str = "axiom Nat : Type; \
+         axiom zero : Nat; \
+         axiom succ : Nat -> Nat; \
+         axiom p : zero = succ zero; \
+         let refl : forall A : Type. forall a : A. a = a := \\A. \\a. \\i. a;";
+
+    #[test]
+    fn conv_ctx_under_face() {
+        let g = kernel(NAT);
+        let k = Kernel::new(&g);
+        let parse = |s: &str| {
+            crate::tt::TermParser::new().parse(crate::lexer::Lexer::new(s)).expect("parses")
+        };
+        let i = rigid("i");
+        let env = Env::default().extend("i", i.clone());
+        let ends = k.eval(&env, &parse("[neg i |-> zero, i |-> succ zero]"));
+        assert!(matches!(&*ends, V::Sys(bs) if bs.len() == 2));
+        let zero = k.eval(&Env::default(), &parse("zero"));
+        assert!(!k.conv(&zero, &ends));
+        let c = Ctx::new().assume(Rc::new(V::Formula(Formula::atom(&k, i).neg())));
+        assert!(k.conv_ctx(&c, &zero, &ends));
     }
 
     #[test]
-    fn erasure_of_proof_variables() {
-        let g = kernel(
-            "axiom Nat : Type; \
-             axiom u : forall i : I. when i -> Nat; \
-             let t : forall i : I. when i -> Nat := \
-                 \\i. \\o. u i o;",
-        );
+    fn systems_reduce_on_true_faces() {
+        let g = kernel(NAT);
         let k = Kernel::new(&g);
-        let v = g.get("t").unwrap().value.clone().unwrap();
-        assert_eq!(k.disp(&v), "\\ i . \\ o . u i always");
+        let parse = |s: &str| {
+            crate::tt::TermParser::new().parse(crate::lexer::Lexer::new(s)).expect("parses")
+        };
+        let i = rigid("i");
+        let env = Env::default().extend("i", i);
+        assert_eq!(k.nf(&k.eval(&env, &parse("[i0 |-> succ zero, i1 |-> zero]"))), "zero");
+        assert_eq!(k.nf(&k.eval(&env, &parse("[i0 |-> succ zero, i |-> zero]"))), "zero");
+        assert_eq!(k.nf(&k.eval(&env, &parse("[i |-> [neg i |-> zero, i |-> p i]]"))), "p i");
+        assert_eq!(k.nf(&k.eval(&env, &parse("[]"))), "[]");
+    }
+
+    #[test]
+    fn systems_compare_under_their_faces() {
+        kernel(&format!(
+            "{NAT} check (\\i : I. hcomp (succ zero = succ zero) \
+                 (\\k. [i = 1 |-> (refl Nat (succ zero) : p i = succ zero)]) \
+                 (refl Nat (succ zero))) : I -> succ zero = succ zero;"
+        ));
+        let e = fails(&format!(
+            "{NAT} check (\\i : I. hcomp (zero = zero) \
+                 (\\k. [i = 1 |-> (refl Nat zero : p i = zero)]) \
+                 (refl Nat zero)) : I -> zero = zero;"
+        ));
+        assert!(e.contains("type mismatch"), "{e}");
+    }
+
+    #[test]
+    fn systems_must_cover_and_cohere() {
+        let e = fails(&format!("{NAT} check (\\i : I. [i = 1 |-> zero, i = 0 |-> zero]) : I -> Nat;"));
+        assert!(e.contains("do not cover the context"), "{e}");
+        let e = fails(&format!(
+            "{NAT} check (\\i : I. hcomp Nat (\\j. [i = 1 |-> zero, i = 1 |-> succ zero]) zero) : I -> Nat;"
+        ));
+        assert!(e.contains("system branches disagree on `i = 1`"), "{e}");
+        let e = fails(&format!("{NAT} check (\\i : I. hcomp Nat (\\j. [j = 1 |-> zero]) zero) : I -> Nat;"));
+        assert!(e.contains("must not depend on `j`"), "{e}");
+        let e = fails(&format!("{NAT} eval [true |-> zero];"));
+        assert!(e.contains("cannot infer the type of a system"), "{e}");
+        let e = fails(&format!("{NAT} eval hcomp Nat;"));
+        assert!(e.contains("must be applied to a type, a system"), "{e}");
+        kernel(&format!(
+            "{NAT} check (\\i : I. hcomp Nat (\\j. [i = 0 \\/ i = 1 |-> [i = 0 |-> zero, i = 1 |-> p j]]) \
+                 (hcomp Nat (\\j. [i = 0 |-> zero, i = 1 |-> zero]) zero)) : I -> Nat;"
+        ));
+    }
+
+    #[test]
+    fn guarded_rule_variables() {
+        let src = format!(
+            "{NAT} axiom f : Nat -> Nat; \
+             rule f (hcomp Nat (\\i. [?phi |-> ?u i]) ?x) := hcomp Nat (\\i. [phi |-> f (u i)]) (f x);"
+        );
+        kernel(&src);
+        let e = fails(&format!(
+            "{NAT} axiom f : Nat -> Nat; \
+             rule f (hcomp Nat (\\i. [?phi |-> ?u i]) ?x) := u i1;"
+        ));
+        assert!(e.contains("is only defined on the face"), "{e}");
+        let e = fails(&format!(
+            "{NAT} axiom f : Nat -> Nat; \
+             rule f (hcomp Nat (\\i. [?phi |-> ?u i, ?psi |-> ?v i]) ?x) := x;"
+        ));
+        assert!(e.contains("at most one branch"), "{e}");
+    }
+
+    #[test]
+    fn faces_use_paper_notation() {
+        kernel(&format!(
+            "{NAT} check (\\i : I. \\j : I. hcomp Nat \
+                 (\\k. [(i = 1) /\\ (j = 0) |-> p i, false |-> succ zero]) (p (min i (neg j)))) \
+                 : I -> I -> Nat;"
+        ));
+        let e = fails(&format!("{NAT} check (\\i : I. hcomp Nat (\\k. [i |-> zero]) zero) : I -> Nat;"));
+        assert!(e.contains("`i` is an interval, not a face; write `i = 0` or `i = 1`"), "{e}");
+        let e = fails(&format!("{NAT} check (\\i : I. \\j : I. hcomp Nat (\\k. [i = j |-> zero]) zero) : I -> I -> Nat;"));
+        assert!(e.contains("must have the form `r = 0` or `r = 1`"), "{e}");
+        let e = fails(&format!("{NAT} check hcomp Nat (\\k. [zero |-> zero]) zero : Nat;"));
+        assert!(e.contains("is not a face"), "{e}");
+        let e = fails(&format!("{NAT} check (\\i : I. i = 0 \\/ i = 1) : I -> I;"));
+        assert!(e.contains("faces may only appear on the left of `|->`"), "{e}");
+        let e = fails(&format!(
+            "{NAT} axiom f : Nat -> Nat; \
+             rule f (hcomp Nat (\\i. [?phi = 1 |-> ?u i]) ?x) := x;"
+        ));
+        assert!(e.contains("must be a hole"), "{e}");
+        kernel(&format!(
+            "{NAT} axiom true : Nat; check (\\i : I. hcomp Nat (\\k. [true |-> true]) true) : I -> Nat;"
+        ));
+        kernel(&format!("{NAT} check p 0 : Nat; check refl Nat (p 1) : p 1 = succ zero;"));
+    }
+
+    #[test]
+    fn hcomp_displays_in_surface_form() {
+        let g = kernel(&format!(
+            "{NAT} let s : I -> Nat := \\i. hcomp Nat (\\j. [i = 0 |-> zero, i = 1 |-> p j]) zero;"
+        ));
+        let k = Kernel::new(&g);
+        let v = g.get("s").unwrap().value.clone().unwrap();
+        assert_eq!(
+            k.disp(&v),
+            "\\ i . hcomp Nat (\\ j . [ i = 0 |-> zero, i = 1 |-> p j ]) zero"
+        );
     }
 }

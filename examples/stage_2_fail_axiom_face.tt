@@ -1,2 +1,0 @@
-// expect: would assert the face
-axiom boom : when i0;

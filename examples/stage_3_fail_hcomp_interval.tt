@@ -1,2 +1,2 @@
 // expect: has type `IUniv`
-check (\i : I. hcomp I i1 (\j. \o. i) i) : I -> I;
+check (\i : I. hcomp I (\j. [true |-> i]) i) : I -> I;

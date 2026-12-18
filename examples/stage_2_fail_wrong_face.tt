@@ -3,7 +3,6 @@ axiom Nat  : Type;
 axiom zero : Nat;
 axiom succ : Nat -> Nat;
 let refl : forall A : Type. forall a : A. a = a := \A. \a. \i. a;
-let ends : forall i : I. when (max (neg i) i) -> Nat :=
-    \i. or (neg i) i (\o. Nat) (\o. zero) (\o. succ zero);
-check (\i : I. \o : when i. (refl Nat zero : ends i always = zero))
-    : forall i : I. when i -> zero = zero;
+axiom p : zero = succ zero;
+check (\i : I. hcomp (zero = zero) (\k. [i = 1 |-> (refl Nat zero : p i = zero)]) (refl Nat zero))
+    : I -> zero = zero;

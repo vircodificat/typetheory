@@ -41,6 +41,10 @@ pub enum Term {
     Exists { binder: String, annot: Option<Box<Term>>, body: Box<Term> },
     /// `[ a (: T)?, b ]`
     Pair { fst: Box<Term>, fst_annot: Option<Box<Term>>, snd: Box<Term> },
+    Sys(Vec<(Term, Term)>),
+    Endpoint(bool),
+    FaceAnd(Box<Term>, Box<Term>),
+    FaceOr(Box<Term>, Box<Term>),
     /// `?name` — a named goal. In proof terms these are unfinished goals; in
     /// a rule LHS pattern, a hole binds and every other subterm is a constant
     /// that must match exactly.
@@ -60,14 +64,17 @@ impl fmt::Display for Term {
     }
 }
 
-/// Binding power, tightest to loosest: atoms > application > `=` > `->`
-/// > `:` > binders/pairs. `show(t, min)` parenthesizes `t` when its
-/// binding power is below `min`, so output re-parses to the same term.
+/// Binding power, tightest to loosest: atoms > application > `=` > `/\`
+/// > `\/` > `->` > `:` > binders/pairs. `show(t, min)` parenthesizes `t`
+/// when its binding power is below `min`, so output re-parses to the same
+/// term.
 fn show(t: &Term, min: u8) -> String {
     let prec = |t: &Term| match t {
-        Term::Var(_) | Term::Hole(_) | Term::Type => 5,
-        Term::App(..) | Term::PApp { .. } => 4,
-        Term::Eq(..) => 3,
+        Term::Var(_) | Term::Hole(_) | Term::Type | Term::Sys(_) | Term::Endpoint(_) => 7,
+        Term::App(..) | Term::PApp { .. } => 6,
+        Term::Eq(..) => 5,
+        Term::FaceAnd(..) => 4,
+        Term::FaceOr(..) => 3,
         Term::Arrow(..) => 2,
         Term::Ascribe(..) => 1,
         Term::Lambda { .. }
@@ -80,13 +87,16 @@ fn show(t: &Term, min: u8) -> String {
         Term::Var(x) => x.clone(),
         Term::Hole(x) => format!("?{}", x),
         Term::Type => "Type".to_string(),
-        Term::App(f, a) => format!("{} {}", show(f, 4), show(a, 5)),
+        Term::Endpoint(b) => (if *b { "1" } else { "0" }).to_string(),
+        Term::App(f, a) => format!("{} {}", show(f, 6), show(a, 7)),
         Term::PApp { path, arg, .. } => {
-            format!("{} {}", show(path, 4), show(arg, 5))
+            format!("{} {}", show(path, 6), show(arg, 7))
         }
-        Term::Eq(a, b) => format!("{} = {}", show(a, 4), show(b, 4)),
+        Term::Eq(a, b) => format!("{} = {}", show(a, 6), show(b, 6)),
+        Term::FaceAnd(a, b) => format!("{} /\\ {}", show(a, 5), show(b, 4)),
+        Term::FaceOr(a, b) => format!("{} \\/ {}", show(a, 4), show(b, 3)),
         Term::Arrow(a, b) => format!("{} -> {}", show(a, 3), show(b, 2)),
-        Term::Ascribe(t, ty) => format!("{} : {}", show(t, 4), show(ty, 4)),
+        Term::Ascribe(t, ty) => format!("{} : {}", show(t, 6), show(ty, 6)),
         Term::Lambda { binder, annot, body } => {
             format!("\\ {}{} . {}", binder, annot_str(annot), show(body, 0))
         }
@@ -103,6 +113,14 @@ fn show(t: &Term, min: u8) -> String {
         Term::Exists { binder, annot, body } => {
             format!("exists {}{} . {}", binder, annot_str(annot), show(body, 0))
         }
+        Term::Sys(bs) if bs.is_empty() => "[]".to_string(),
+        Term::Sys(bs) => format!(
+            "[ {} ]",
+            bs.iter()
+                .map(|(f, b)| format!("{} |-> {}", show(f, 2), show(b, 2)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         Term::Pair { fst, fst_annot, snd } => format!(
             "[ {}{}, {} ]",
             show(fst, 0),

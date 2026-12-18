@@ -1,2 +1,0 @@
-// expect: does not hold here
-check (\i : I. always) : forall i : I. when i;

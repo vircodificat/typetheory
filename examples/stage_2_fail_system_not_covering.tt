@@ -1,0 +1,5 @@
+// expect: do not cover the context
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+check (\i : I. [i = 1 |-> zero]) : I -> Nat;

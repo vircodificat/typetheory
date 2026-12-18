@@ -1,5 +1,6 @@
 // expect: does not hold here
 axiom Nat  : Type;
 axiom zero : Nat;
-let half : forall i : I. when i -> Nat := \i. \o. zero;
-check (\i : I. half i always) : I -> Nat;
+axiom succ : Nat -> Nat;
+axiom f : Nat -> Nat;
+rule f (hcomp Nat (\i. [?phi |-> ?u i]) ?x) := u i1;

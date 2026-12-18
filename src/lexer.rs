@@ -31,6 +31,16 @@ pub enum Token {
     Assign,
     #[token("->")]
     Arrow,
+    #[token("|->")]
+    MapsTo,
+    #[token("\\/")]
+    FaceOr,
+    #[token("/\\")]
+    FaceAnd,
+    #[token("0")]
+    Zero,
+    #[token("1")]
+    One,
     #[token(":")]
     Colon,
     #[token(";")]
@@ -80,6 +90,11 @@ impl std::fmt::Display for Token {
             Token::Type => f.write_str("Type"),
             Token::Assign => f.write_str(":="),
             Token::Arrow => f.write_str("->"),
+            Token::MapsTo => f.write_str("|->"),
+            Token::FaceOr => f.write_str("\\/"),
+            Token::FaceAnd => f.write_str("/\\"),
+            Token::Zero => f.write_str("0"),
+            Token::One => f.write_str("1"),
             Token::Colon => f.write_str(":"),
             Token::Semi => f.write_str(";"),
             Token::Dot => f.write_str("."),

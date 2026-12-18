@@ -7,8 +7,9 @@
 "   Stmt     := Axiom | Rule | Eval | Check | Definition
 "   Annot    := ":" Term
 "   Term     := "\x. T" | "let x = T in T" | "forall x. T" | "exists x. T"
-"             |  T "->" T | T "=" T | "T1 T2 ..." | atoms
-"   TermAtom := Ident | "?" Ident | "Type" | "[T, T]" | "(T)"
+"             |  T "->" T | T "\/" T | T "/\" T | T "=" T | "T1 T2 ..." | atoms
+"   TermAtom := Ident | "?" Ident | "Type" | "0" | "1" | "[]" | "[T |-> T, ...]"
+"             |  "[T, T]" | "(T)"
 
 if exists("b:current_syntax")
     finish
@@ -29,6 +30,7 @@ syn keyword ttType Type
 " --- Built-in constants (IUniv, SSet, the interval, paths, Sigma) ------------
 " `I` is deliberately absent: it highlights as a plain identifier.
 syn keyword ttBuiltin IUniv SSet i0 i1 neg min max PathP first second
+syn match ttBuiltin "\<[01]\>"
 
 " --- Meta variables ( TermAtom := "?" Ident ) -------------------------------
 syn match ttMetaVar "?\a\w*"
@@ -39,8 +41,8 @@ syn match ttLambda "\\\ze\s*\a"
 " --- Identifiers (green in most themes; distinct from the purple keywords) --
 syn match ttIdent "\a\w*"
 
-" --- Punctuation ( :=  ->  :  ;  =  .  ( ) [ ] , ) ---------------------------
-syn match ttPunct ":=\|->\|[:;.()\[\],=]"
+" --- Punctuation ( :=  |->  ->  \/  /\  :  ;  =  .  ( ) [ ] , ) --------------
+syn match ttPunct ":=\||->\|->\|\\/\|/\\\|[:;.()\[\],=]"
 
 " --- Highlight links ---------------------------------------------------------
 hi def link ttComment  Comment

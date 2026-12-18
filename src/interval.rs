@@ -48,7 +48,6 @@ impl Formula {
         Formula { clauses: vec![vec![Lit { atom: v, key, neg: false }]] }
     }
 
-    #[allow(dead_code)]
     pub fn from_clauses(clauses: Vec<Vec<Lit>>) -> Formula {
         Formula::normalize(clauses)
     }

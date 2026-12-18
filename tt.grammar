@@ -39,7 +39,15 @@ TermBinder :=
     | "exists Ident Annot? "." Term;
 
 TermArrow :=
-      TermEqual "->" TermArrow
+      TermOr "->" TermArrow
+    | TermOr;
+
+TermOr :=
+      TermAnd "\/" TermOr
+    | TermAnd;
+
+TermAnd :=
+      TermEqual "/\" TermAnd
     | TermEqual;
 
 TermEqual :=
@@ -52,8 +60,14 @@ TermAtom :=
     | Ident
     | "?" Ident
     | "Type"
+    | "0"
+    | "1"
+    | "[" "]"
+    | "[" SysBranch ("," SysBranch)* "]"
     | "[" Term Annot? "," Term "]"
     | "(" Term Annot? ")";
+
+SysBranch := Term "|->" Term;
 
 token Ident
 token "Type"
@@ -76,3 +90,8 @@ token ";"
 token ","
 token "?"
 token "->"
+token "|->"
+token "\/"
+token "/\"
+token "0"
+token "1"

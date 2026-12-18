@@ -1,4 +1,5 @@
-//! Kan operations: `transp`, `hcomp`, `hfill` and `comp`.
+//! Kan operations: the primitives `transp` and `hcomp`, and the internal
+//! value builders for the derived `hfill` and `comp`.
 //!
 //! The kernel's own Kan rules live here. They fire before user rules (see
 //! `stuck`), build their results with the value helpers below, and never
@@ -15,10 +16,6 @@ use crate::interval::Formula;
 
 fn neutral(head: &str) -> Rc<V> {
     Rc::new(V::Neutral { head: head.to_string(), spine: Vec::new() })
-}
-
-fn always() -> Rc<V> {
-    neutral("always")
 }
 
 fn fzero() -> Rc<V> {
@@ -86,21 +83,18 @@ fn abs(k: &Kernel, hint: &str, f: impl Fn(&Rc<V>) -> Rc<V>) -> Rc<V> {
     let r = k.rigid_value(&name);
     let body = f(&r);
     let t = k.quote_roundtrip(&body);
-    Rc::new(V::Lam { binder: name, body: Rc::new(t), env: Env::default(), face: None })
+    Rc::new(V::Lam { binder: name, body: Rc::new(t), env: Env::default() })
 }
 
-/// Like `abs`, but the binder is a partial-element binder with a face.
-fn face_abs(k: &Kernel, hint: &str, face: &Rc<V>, f: impl Fn(&Rc<V>) -> Rc<V>) -> Rc<V> {
-    let name = k.fresh(hint);
-    let r = k.rigid_value(&name);
-    let body = f(&r);
-    let t = k.quote_roundtrip(&body);
-    Rc::new(V::Lam {
-        binder: name,
-        body: Rc::new(t),
-        env: Env::default(),
-        face: Some(face.clone()),
-    })
+fn sys_v(k: &Kernel, branches: Vec<(Rc<V>, Rc<V>)>) -> Rc<V> {
+    k.sys(branches)
+}
+
+fn sys_map(k: &Kernel, v: &Rc<V>, f: &dyn Fn(&Rc<V>) -> Rc<V>) -> Rc<V> {
+    match &**v {
+        V::Sys(bs) => k.sys(bs.iter().map(|(p, w)| (p.clone(), sys_map(k, w, f))).collect()),
+        _ => f(v),
+    }
 }
 
 fn app_chain(k: &Kernel, head: &str, args: &[Rc<V>]) -> Rc<V> {
@@ -121,39 +115,17 @@ fn hcomp_v(k: &Kernel, a: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>) -> Rc<V> {
 
 fn hfill_v(k: &Kernel, a: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>, i: &Rc<V>) -> Rc<V> {
     // hfill A phi u u0 i =
-    //   hcomp A (max phi (neg i))
-    //     (\j. either phi (neg i) (\o. A) (\o. u (min i j) always) (\o. u0))
-    //     u0
+    //   hcomp A (max phi (neg i)) (\j. [phi |-> u (min i j), neg i |-> u0]) u0
     let ni = fneg(k, i);
     let psi = fmax(k, phi, &ni);
     let system = {
         let u = u.clone();
         let u0 = u0.clone();
         let i = i.clone();
-        let a = a.clone();
         let phi = phi.clone();
-        let psi2 = psi.clone();
         abs(k, "j", move |j| {
-            let b1 = {
-                let u = u.clone();
-                let i = i.clone();
-                let j = j.clone();
-                face_abs(k, "o", &phi, move |_o| {
-                    k.apply(k.apply(u.clone(), fmin(k, &i, &j)), always())
-                })
-            };
-            let b2 = {
-                let u0 = u0.clone();
-                let ni = fneg(k, &i);
-                face_abs(k, "o", &ni, move |_o| u0.clone())
-            };
-            let fam = {
-                let a = a.clone();
-                let psi3 = psi2.clone();
-                face_abs(k, "o", &psi3, move |_o| a.clone())
-            };
-            let ni = fneg(k, &i);
-            app_chain(k, "or", &[phi.clone(), ni, fam, b1, b2])
+            let u_ij = k.apply(u.clone(), fmin(k, &i, j));
+            sys_v(k, vec![(phi.clone(), u_ij), (fneg(k, &i), u0.clone())])
         })
     };
     hcomp_v(k, a, &psi, &system, u0)
@@ -162,7 +134,7 @@ fn hfill_v(k: &Kernel, a: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>, i: &Rc<V>)
 fn comp_v(k: &Kernel, line: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>) -> Rc<V> {
     // comp A phi u u0 =
     //   hcomp (A i1) phi
-    //     (\i. \o. transp (\j. A (max i j)) i (u i always))
+    //     (\i. [phi |-> transp (\j. A (max i j)) i (u i)])
     //     (transp A i0 u0)
     let a_i1 = k.apply(line.clone(), fone());
     let system = {
@@ -171,15 +143,13 @@ fn comp_v(k: &Kernel, line: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>) -> Rc<V>
         let phi = phi.clone();
         abs(k, "i", move |i| {
             let ui = k.apply(u.clone(), i.clone());
-            let uia = k.apply(ui, always());
             let line2 = {
                 let line = line.clone();
                 let i = i.clone();
-                abs(k, "j", move |j| k.apply(line.clone(), fmax(k, &i, &j)))
+                abs(k, "j", move |j| k.apply(line.clone(), fmax(k, &i, j)))
             };
-            let phi2 = phi.clone();
-            let t = transp_v(k, &line2, &i, &uia);
-            face_abs(k, "o", &phi2, move |_o| t.clone())
+            let moved = sys_map(k, &ui, &|w| transp_v(k, &line2, i, w));
+            sys_v(k, vec![(phi.clone(), moved)])
         })
     };
     let base = transp_v(k, line, &fzero(), u0);
@@ -344,9 +314,7 @@ pub fn b_transp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
         }
         // `L i = PathP (P i) (a i) (b i)`:
         //   transp L phi p = \j. comp (\i. P i j) (max phi (max (neg j) j))
-        //     (\i. either phi (max (neg j) j) (\o. P i j)
-        //            (\o. p j)
-        //            (either (neg j) j (\o. P i j) (\o. a i) (\o. b i)))
+        //     (\i. [phi |-> p j, neg j |-> a i, j |-> b i])
         //     (p j)
         V::PathP { line, left, right } => {
             let line = line.clone();
@@ -356,66 +324,38 @@ pub fn b_transp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
             let phi = phi.clone();
             let a0 = a0.clone();
             Some(abs(k, "j", move |j| {
-                let pj = fmax(k, &fneg(k, &j), &j);
+                let pj = fmax(k, &fneg(k, j), j);
                 let psi = fmax(k, &phi, &pj);
                 let comp_line = {
                     let line = line.clone();
                     let j = j.clone();
                     let rname = rname.clone();
                     abs(k, "i", move |i| {
-                        let p_i = rebind(k, &rname, &line, &i);
+                        let p_i = rebind(k, &rname, &line, i);
                         k.apply(p_i, j.clone())
                     })
                 };
                 let a_i0 = rebind(k, &rname, &left, &fzero());
                 let b_i0 = rebind(k, &rname, &right, &fzero());
-                let base = papp_v(k, &a0, &j, &a_i0, &b_i0);
+                let base = papp_v(k, &a0, j, &a_i0, &b_i0);
                 let system = {
-                    let line = line.clone();
                     let left = left.clone();
                     let right = right.clone();
                     let j = j.clone();
                     let rname = rname.clone();
                     let phi = phi.clone();
-                    let pj = pj.clone();
-                    let psi = psi.clone();
                     let base = base.clone();
                     abs(k, "i", move |i| {
-                        let p_i = rebind(k, &rname, &line, &i);
-                        let p_ij = k.apply(p_i, j.clone());
-                        let a_i = rebind(k, &rname, &left, &i);
-                        let b_i = rebind(k, &rname, &right, &i);
-                        let inner_fam = {
-                            let p_ij = p_ij.clone();
-                            let nj = fneg(k, &j);
-                            face_abs(k, "o", &nj, move |_o| p_ij.clone())
-                        };
-                        let inner_b1 = {
-                            let a_i = a_i.clone();
-                            let nj = fneg(k, &j);
-                            face_abs(k, "o", &nj, move |_o| a_i.clone())
-                        };
-                        let inner_b2 = {
-                            let b_i = b_i.clone();
-                            let j = j.clone();
-                            face_abs(k, "o", &j, move |_o| b_i.clone())
-                        };
-                        let inner = app_chain(
+                        let a_i = rebind(k, &rname, &left, i);
+                        let b_i = rebind(k, &rname, &right, i);
+                        sys_v(
                             k,
-                            "or",
-                            &[fneg(k, &j), j.clone(), inner_fam, inner_b1, inner_b2],
-                        );
-                        let fam = {
-                            let p_ij = p_ij.clone();
-                            let psi2 = psi.clone();
-                            face_abs(k, "o", &psi2, move |_o| p_ij.clone())
-                        };
-                        let b1 = {
-                            let base = base.clone();
-                            let psi2 = psi.clone();
-                            face_abs(k, "o", &psi2, move |_o| base.clone())
-                        };
-                        app_chain(k, "or", &[phi.clone(), pj.clone(), fam, b1, inner])
+                            vec![
+                                (phi.clone(), base.clone()),
+                                (fneg(k, &j), a_i),
+                                (j.clone(), b_i),
+                            ],
+                        )
                     })
                 };
                 comp_v(k, &comp_line, &psi, &system, &base)
@@ -433,14 +373,13 @@ pub fn b_hcomp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
     let phi = &args[1];
     let u = &args[2];
     let u0 = &args[3];
-    // Generic boundary rule: `hcomp A phi u u0 ≡ u i1 always` when phi is i1.
+    // Generic boundary rule: `hcomp A phi u u0 ≡ u i1` when phi is i1.
     if is_one(phi) {
-        let lid = k.apply(u.clone(), fone());
-        return Some(k.apply(lid, always()));
+        return Some(k.apply(u.clone(), fone()));
     }
     match &**a {
         // `A = forall x : A1. B x`:
-        //   hcomp A phi u f = \x. hcomp (B x) phi (\i. \o. u i o x) (f x)
+        //   hcomp A phi u f = \x. hcomp (B x) phi (\i. u i x) (f x)
         V::Pi { binder, cod, env, .. } => {
             let binder = binder.clone();
             let cod = cod.clone();
@@ -453,59 +392,37 @@ pub fn b_hcomp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
                 let system = {
                     let u = u.clone();
                     let x = x.clone();
-                    let phi = phi.clone();
-                    abs(k, "i", move |i| {
-                        let ui = k.apply(u.clone(), i.clone());
-                        let body = {
-                            let ui = ui.clone();
-                            let x = x.clone();
-                            face_abs(k, "o", &phi, move |o| {
-                                k.apply(k.apply(ui.clone(), o.clone()), x.clone())
-                            })
-                        };
-                        body
-                    })
+                    abs(k, "i", move |i| k.apply(k.apply(u.clone(), i.clone()), x.clone()))
                 };
                 let fx = k.apply(u0.clone(), x.clone());
                 hcomp_v(k, &bx, &phi, &system, &fx)
             }))
         }
         // `A = exists x : A1. B x`:
-        //   a i = hfill A1 phi (\i. \o. first A1 B (u i o)) (first A1 B p) i
-        //   hcomp A phi u p = [a i1, comp (\i. B (a i)) phi (\i. \o. second A1 B (u i o)) (second A1 B p)]
+        //   a i = hfill A1 phi (\i. first A1 B (u i)) (first A1 B p) i
+        //   hcomp A phi u p = [a i1, comp (\i. B (a i)) phi (\i. second A1 B (u i)) (second A1 B p)]
         V::Sigma { binder, dom, cod, env } => {
             let a1 = dom.clone();
-            let fam = Rc::new(V::Lam {
-                binder: binder.clone(),
-                body: cod.clone(),
-                env: env.clone(),
-                face: None,
-            });
-            let phi = phi.clone();
-            let u = u.clone();
-            let u0 = u0.clone();
-            let system1 = {
+            let fam = Rc::new(V::Lam { binder: binder.clone(), body: cod.clone(), env: env.clone() });
+            let projected = |second: bool| {
                 let u = u.clone();
                 let a1 = a1.clone();
                 let fam = fam.clone();
-                let phi = phi.clone();
                 abs(k, "i", move |i| {
                     let ui = k.apply(u.clone(), i.clone());
-                    let body = {
-                        let ui = ui.clone();
-                        let a1 = a1.clone();
-                        let fam = fam.clone();
-                        let phi = phi.clone();
-                        face_abs(k, "o", &phi, move |o| {
-                            let uio = k.apply(ui.clone(), o.clone());
-                            first_v(k, &a1, &fam, &uio)
-                        })
-                    };
-                    body
+                    sys_map(k, &ui, &|w| {
+                        if second {
+                            second_v(k, &a1, &fam, w)
+                        } else {
+                            first_v(k, &a1, &fam, w)
+                        }
+                    })
                 })
             };
-            let base1 = first_v(k, &a1, &fam, &u0);
-            let a_i1 = hfill_v(k, &a1, &phi, &system1, &base1, &fone());
+            let system1 = projected(false);
+            let system2 = projected(true);
+            let base1 = first_v(k, &a1, &fam, u0);
+            let a_i1 = hfill_v(k, &a1, phi, &system1, &base1, &fone());
             let comp_line = {
                 let a1 = a1.clone();
                 let fam = fam.clone();
@@ -513,39 +430,17 @@ pub fn b_hcomp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
                 let system1 = system1.clone();
                 let base1 = base1.clone();
                 abs(k, "i", move |i| {
-                    let ai = hfill_v(k, &a1, &phi, &system1, &base1, &i);
+                    let ai = hfill_v(k, &a1, &phi, &system1, &base1, i);
                     k.apply(fam.clone(), ai)
                 })
             };
-            let system2 = {
-                let u = u.clone();
-                let a1 = a1.clone();
-                let fam = fam.clone();
-                let phi = phi.clone();
-                abs(k, "i", move |i| {
-                    let ui = k.apply(u.clone(), i.clone());
-                    let body = {
-                        let ui = ui.clone();
-                        let a1 = a1.clone();
-                        let fam = fam.clone();
-                        let phi = phi.clone();
-                        face_abs(k, "o", &phi, move |o| {
-                            let uio = k.apply(ui.clone(), o.clone());
-                            second_v(k, &a1, &fam, &uio)
-                        })
-                    };
-                    body
-                })
-            };
-            let base2 = second_v(k, &a1, &fam, &u0);
-            let snd = comp_v(k, &comp_line, &phi, &system2, &base2);
+            let base2 = second_v(k, &a1, &fam, u0);
+            let snd = comp_v(k, &comp_line, phi, &system2, &base2);
             Some(Rc::new(V::Pair(a_i1, snd)))
         }
         // `A = PathP P a b` with P : I -> Type:
         //   hcomp A phi u p = \j. hcomp (P j) (max phi (max (neg j) j))
-        //     (\i. either phi (max (neg j) j) (\o. P j)
-        //            (\o. u i o j)
-        //            (either (neg j) j (\o. P j) (\o. a) (\o. b)))
+        //     (\i. [phi |-> u i j, neg j |-> a, j |-> b])
         //     (p j)
         V::PathP { line, left, right } => {
             let line = line.clone();
@@ -555,58 +450,27 @@ pub fn b_hcomp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
             let u = u.clone();
             let u0 = u0.clone();
             Some(abs(k, "j", move |j| {
-                let pj = fmax(k, &fneg(k, &j), &j);
+                let pj = fmax(k, &fneg(k, j), j);
                 let psi = fmax(k, &phi, &pj);
                 let p_j = k.apply(line.clone(), j.clone());
-                let base = papp_v(k, &u0, &j, &left, &right);
+                let base = papp_v(k, &u0, j, &left, &right);
                 let system = {
                     let u = u.clone();
                     let left = left.clone();
                     let right = right.clone();
                     let j = j.clone();
                     let phi = phi.clone();
-                    let pj = pj.clone();
-                    let psi = psi.clone();
-                    let p_j = p_j.clone();
                     abs(k, "i", move |i| {
                         let ui = k.apply(u.clone(), i.clone());
-                        let inner_fam = {
-                            let p_j = p_j.clone();
-                            let nj = fneg(k, &j);
-                            face_abs(k, "o", &nj, move |_o| p_j.clone())
-                        };
-                        let inner_b1 = {
-                            let left = left.clone();
-                            let nj = fneg(k, &j);
-                            face_abs(k, "o", &nj, move |_o| left.clone())
-                        };
-                        let inner_b2 = {
-                            let right = right.clone();
-                            let j = j.clone();
-                            face_abs(k, "o", &j, move |_o| right.clone())
-                        };
-                        let inner = app_chain(
+                        let uij = papp_v(k, &ui, &j, &left, &right);
+                        sys_v(
                             k,
-                            "or",
-                            &[fneg(k, &j), j.clone(), inner_fam, inner_b1, inner_b2],
-                        );
-                        let fam = {
-                            let p_j = p_j.clone();
-                            let psi2 = psi.clone();
-                            face_abs(k, "o", &psi2, move |_o| p_j.clone())
-                        };
-                        let b1 = {
-                            let ui = ui.clone();
-                            let j = j.clone();
-                            let left = left.clone();
-                            let right = right.clone();
-                            let psi2 = psi.clone();
-                            face_abs(k, "o", &psi2, move |o| {
-                                let uio = k.apply(ui.clone(), o.clone());
-                                papp_v(k, &uio, &j, &left, &right)
-                            })
-                        };
-                        app_chain(k, "or", &[phi.clone(), pj.clone(), fam, b1, inner])
+                            vec![
+                                (phi.clone(), uij),
+                                (fneg(k, &j), left.clone()),
+                                (j.clone(), right.clone()),
+                            ],
+                        )
                     })
                 };
                 hcomp_v(k, &p_j, &psi, &system, &base)
@@ -616,14 +480,6 @@ pub fn b_hcomp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
         // user rules, otherwise a formal composition.
         _ => None,
     }
-}
-
-pub fn b_hfill(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
-    Some(hfill_v(k, &args[0], &args[1], &args[2], &args[3], &args[4]))
-}
-
-pub fn b_comp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
-    Some(comp_v(k, &args[0], &args[1], &args[2], &args[3]))
 }
 
 // ------------------------------------------------------- side conditions
@@ -641,38 +497,6 @@ pub fn side_transp(k: &Kernel, c: &Ctx, args: &[Rc<V>]) -> Result<(), String> {
     } else {
         Err(format!("`transp` line is not constant on `{}`", k.disp(phi)))
     }
-}
-
-/// `hcomp A phi u u0` (and `hfill`, `comp`): under `phi`, `u i0 always ≡ u0`.
-fn side_lid(
-    k: &Kernel,
-    c: &Ctx,
-    args: &[Rc<V>],
-    name: &str,
-) -> Result<(), String> {
-    let phi = &args[1];
-    let u = &args[2];
-    let u0 = &args[3];
-    let ui0 = k.apply(u.clone(), fzero());
-    let ui0 = k.apply(ui0, always());
-    let c2 = c.assume(phi.clone());
-    if k.conv_ctx(&c2, &ui0, u0) {
-        Ok(())
-    } else {
-        Err(format!("`{}` base does not match the system on `{}`", name, k.disp(phi)))
-    }
-}
-
-pub fn side_hcomp(k: &Kernel, c: &Ctx, args: &[Rc<V>]) -> Result<(), String> {
-    side_lid(k, c, args, "hcomp")
-}
-
-pub fn side_hfill(k: &Kernel, c: &Ctx, args: &[Rc<V>]) -> Result<(), String> {
-    side_lid(k, c, args, "hfill")
-}
-
-pub fn side_comp(k: &Kernel, c: &Ctx, args: &[Rc<V>]) -> Result<(), String> {
-    side_lid(k, c, args, "comp")
 }
 
 #[cfg(test)]
@@ -727,7 +551,7 @@ let two : Nat := succ one;
 let three : Nat := succ two;
 let refl : forall A : Type. forall a : A. a = a := \\A. \\a. \\i. a;
 rule transp (\\i. Nat) ?phi ?x := x;
-rule hcomp Nat i0 ?u ?x := x;
+rule hcomp Nat (\\i. []) ?x := x;
 ";
 
     #[test]
@@ -769,7 +593,7 @@ rule hcomp Nat i0 ?u ?x := x;
     #[test]
     fn hcomp_lid_and_base() {
         let src = format!(
-            "{PRELUDE}let h : forall j : I. Nat -> Nat := \\j. \\x. hcomp Nat j (\\i. \\o. two) two;"
+            "{PRELUDE}let h : forall j : I. Nat -> Nat := \\j. \\x. hcomp Nat (\\i. [j = 1 |-> two]) two;"
         );
         assert_eq!(eval_nf(&src, "h i1 two"), "succ (succ zero)");
         assert_eq!(eval_nf(&src, "h i0 two"), "succ (succ zero)");
@@ -779,7 +603,7 @@ rule hcomp Nat i0 ?u ?x := x;
     fn hcomp_pi_rule_computes() {
         let src = format!("{PRELUDE}");
         assert_eq!(
-            eval_nf(&src, "hcomp (Nat -> Nat) i1 (\\i. \\o. succ) succ two"),
+            eval_nf(&src, "hcomp (Nat -> Nat) (\\i. [true |-> succ]) succ two"),
             "succ (succ (succ zero))"
         );
     }
@@ -788,7 +612,7 @@ rule hcomp Nat i0 ?u ?x := x;
     fn hfill_boundaries() {
         let src = format!(
             "{PRELUDE}axiom p : one = two;\
-             let f : forall j : I. Nat := \\j. hfill Nat j (\\i. \\o. p i) one i1;"
+             let f : forall j : I. Nat := \\j. hfill Nat (\\i. [j = 1 |-> p i]) one i1;"
         );
         assert_eq!(eval_nf(&src, "f i1"), "succ (succ zero)");
         assert_eq!(eval_nf(&src, "f i0"), "succ zero");
@@ -798,11 +622,11 @@ rule hcomp Nat i0 ?u ?x := x;
     fn comp_reduces() {
         let src = format!("{PRELUDE}");
         assert_eq!(
-            eval_nf(&src, "comp (\\i. Nat) i1 (\\i. \\o. two) two"),
+            eval_nf(&src, "comp (\\i. Nat) (\\i. [true |-> two]) two"),
             "succ (succ zero)"
         );
         assert_eq!(
-            eval_nf(&src, "comp (\\i. Nat) i0 (\\i. \\o. two) two"),
+            eval_nf(&src, "comp (\\i. Nat) (\\i. []) two"),
             "succ (succ zero)"
         );
     }
@@ -853,7 +677,7 @@ rule transp (\\i. W (?A i) (?B i)) ?phi (sup ?A0 ?B0 ?a ?g) :=
         (transp A phi a)
         (\\b. transp (\\i. W (A i) (B i)) phi
                (g (transp (\\j. B (neg j) (transp (\\k. A (min (neg j) k)) (max phi j) a)) phi b)));
-rule hcomp (W ?A ?B) i0 ?u ?x := x;
+rule hcomp (W ?A ?B) (\\i. []) ?x := x;
 let refl : forall A : Type. forall a : A. a = a := \\A. \\a. \\i. a;
 let coerce : forall A : Type. forall B : Type. A = B -> A -> B :=
     \\A. \\B. \\p. \\a. transp (\\i. p i) i0 a;
