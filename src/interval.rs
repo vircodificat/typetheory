@@ -1,7 +1,26 @@
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::check::{Kernel, V};
+
+pub type Clause = Vec<Lit>;
+
+/// A clause is satisfiable iff no atom key occurs with both polarities.
+pub fn clause_satisfiable(cl: &[Lit]) -> bool {
+    cl.iter()
+        .all(|l| !cl.iter().any(|m| m.key == l.key && m.neg != l.neg))
+}
+
+pub fn clause_subst(cl: &[Lit]) -> Vec<(String, bool)> {
+    cl.iter()
+        .filter(|l| match &*l.atom {
+            V::Neutral { spine, .. } => spine.is_empty(),
+            _ => false,
+        })
+        .map(|l| (l.key.clone(), !l.neg))
+        .collect()
+}
 
 #[derive(Clone)]
 pub struct Lit {
@@ -75,6 +94,37 @@ impl Formula {
         let mut clauses = self.clauses.clone();
         clauses.extend(other.clauses.iter().cloned());
         Formula::normalize(clauses)
+    }
+
+    pub fn satisfiable_clauses(&self) -> Vec<Clause> {
+        self.clauses
+            .iter()
+            .filter(|cl| clause_satisfiable(cl))
+            .cloned()
+            .collect()
+    }
+
+    pub fn assign(&self, map: &HashMap<String, bool>) -> Formula {
+        let mut out = Vec::new();
+        for clause in &self.clauses {
+            let mut rest = Vec::new();
+            let mut dead = false;
+            for lit in clause {
+                match map.get(&lit.key) {
+                    Some(&b) => {
+                        if b == lit.neg {
+                            dead = true;
+                            break;
+                        }
+                    }
+                    None => rest.push(lit.clone()),
+                }
+            }
+            if !dead {
+                out.push(rest);
+            }
+        }
+        Formula::normalize(out)
     }
 
     fn normalize(clauses: Vec<Vec<Lit>>) -> Formula {
@@ -220,6 +270,35 @@ mod tests {
     fn absorption() {
         assert_eq!(sig(&a().max(&a().min(&b()))), sig(&a()));
         assert_eq!(sig(&a().min(&a().max(&b()))), sig(&a()));
+    }
+
+    #[test]
+    #[test]
+    fn clause_satisfiability() {
+        assert!(clause_satisfiable(&[]));
+        assert!(clause_satisfiable(&[lit("a", false), lit("b", true)]));
+        assert!(!clause_satisfiable(&[lit("a", false), lit("a", true)]));
+    }
+
+    #[test]
+    fn assign_by_key() {
+        let mut yes = HashMap::new();
+        yes.insert("a".to_string(), true);
+        let mut no = HashMap::new();
+        no.insert("a".to_string(), false);
+        assert!(a().assign(&yes).is_one());
+        assert!(a().assign(&no).is_zero());
+        assert!(a().neg().assign(&no).is_one());
+        assert!(a().neg().assign(&yes).is_zero());
+        let mut other = HashMap::new();
+        other.insert("b".to_string(), true);
+        assert_eq!(sig(&a().assign(&other)), "a");
+        let excluded = f(vec![vec![lit("a", false)], vec![lit("a", true)]]);
+        assert!(excluded.assign(&no).is_one());
+        assert!(excluded.assign(&yes).is_one());
+        let mut empty: HashMap<String, bool> = HashMap::new();
+        assert_eq!(sig(&excluded.assign(&empty)), "a | ~a");
+        assert!(Formula::zero().assign(&yes).is_zero());
     }
 
     #[test]

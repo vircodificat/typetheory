@@ -1,0 +1,573 @@
+////////////////////////////////////////////////////////////////////////////////
+// Tutorial: faces and partial elements
+////////////////////////////////////////////////////////////////////////////////
+//
+// This file teaches two ideas:
+//
+//   * a FACE: a region of a cube, given by an interval formula;
+//   * a PARTIAL ELEMENT: a value that is only defined on a face.
+//
+// You need both to use hcomp. hcomp takes walls that are only given on part
+// of a cube, together with a floor, and fills in the rest. The walls are a
+// partial element, and the part of the cube they cover is a face. Section 9
+// builds exactly such a set of walls.
+//
+// Run the file with
+//
+//   cargo run -- examples/tutorial_faces.tt
+//
+// Every uncommented line typechecks. Some examples are ill-typed on purpose,
+// to show what goes wrong. Those are commented out, and the error the
+// checker reports for each is shown right below it.
+
+// ---- Prelude ----------------------------------------------------------------
+
+axiom Void : Type;
+axiom absurd : forall A : Type. Void -> Type;
+
+axiom Unit : Type;
+axiom unit : Unit;
+axiom elim_unit :
+    forall P : (Unit -> Type).
+    P unit ->
+    forall u : Unit.
+    P u;
+
+rule elim_unit ?P ?p unit := p;
+
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+
+axiom rec  : forall A : Type. A -> (A -> A) -> Nat -> A;
+rule  rec ?A ?z ?s zero     := z;
+rule  rec ?A ?z ?s (succ ?n) := s (rec A z s n);
+
+let one : Nat := succ zero;
+
+let refl : forall A : Type. forall a : A. a = a :=
+    \A. \a. \i. a;
+
+// A path from zero to one. We use it to get terms that really depend on an
+// interval variable.
+
+axiom p : zero = one;
+
+let reify : Nat -> Type :=
+    \n. rec Type Void (\a. Unit) n;
+
+
+let ap :
+    forall A : Type.
+    forall B : Type.
+    forall f : (A -> B).
+    forall a0 : A.
+    forall a1 : A.
+    a0 = a1 ->
+    f a0 = f a1 :=
+    \A. \B. \f. \a0. \a1. \p.
+    \i. f (p i);
+
+check ap Nat Type reify zero one p : Void = Unit;
+
+//let void : Void :=
+
+////////////////////////////////////////////////////////////////////////////////
+// 1. Faces
+////////////////////////////////////////////////////////////////////////////////
+//
+// Think of an interval variable as ranging over the real numbers from 0 to 1.
+// The interval operations then act like this:
+//
+//     i0, i1       the constants 0 and 1
+//     min x y      the smaller of x and y
+//     max x y      the larger of x and y
+//     neg x        1 - x
+//
+// With variables i and j, the points (i, j) form a square. With three
+// variables they form a cube, and so on. We call all of these "cubes".
+//
+// A formula built from these operations is called an INTERVAL FORMULA. It
+// picks out a region of the cube:
+//
+//     the FACE phi  =  the set of points where phi equals 1.
+//
+// Work out a few examples from the definitions above:
+//
+//     formula          equals 1 exactly when      the region
+//     -------          ---------------------      ----------
+//     i1               always                     the whole cube
+//     i0               never                      nothing
+//     i                i = 1                      the side where i = 1
+//     neg i            i = 0                      the side where i = 0
+//     min i j          i = 1 and j = 1            one corner of the square
+//     max i j          i = 1 or j = 1             two sides of the square
+//     max (neg i) i    i = 0 or i = 1             both ends of the i-line
+//
+// So, read as faces: `min` is "and", `max` is "or", and `neg i` says
+// "i = 0".
+//
+// A formula is a value in the interval, and that value is not the same thing
+// as the face it names. Two cases where this matters:
+//
+//   * `min i (neg i)`. At i = 1/2 this formula is 1/2, so it is not the
+//     constant i0. But it never equals 1: that would need i = 1 and i = 0 at
+//     once. So its face is EMPTY, the same as the face of i0.
+//
+//   * `max i (neg i)`. This formula is not the constant i1: at i = 1/2 it is
+//     also 1/2. It equals 1 only at i = 0 and at i = 1. Its face is the two
+//     endpoints of the line, not the whole line. We call it the BOUNDARY of
+//     i. It comes up again and again.
+//
+// A face can only say that some variables sit at 0 and others at 1. You
+// cannot write "i = j" or "i = 1/2" as a face. Every face can be written as
+// an "or" of clauses, where each clause says "these variables are 0 and
+// those variables are 1":
+//
+//     max (neg i) i              is   (i = 0)  or  (i = 1)
+//     max (min i j) (neg j)      is   (i = 1 and j = 1)  or  (j = 0)
+//
+// This clause form is what the checker works with (section 6).
+
+////////////////////////////////////////////////////////////////////////////////
+// 2. Assuming a face
+////////////////////////////////////////////////////////////////////////////////
+//
+// For a formula phi, `when phi` is the type of evidence that phi holds, that
+// is, that we are somewhere on the face phi.
+//
+// `when phi` lives in `SSet`, not in `Type`. `SSet` holds the machinery of
+// cubes, as opposed to ordinary data. For this tutorial you only need one
+// consequence: `=` works only between elements of types in `Type`. You can
+// never form a path between two proofs of a face, or between two of the
+// partial elements from section 3.
+
+check when i1 : SSet;
+
+// For instance, this is a type error, since `when phi` is not in `Type`:
+//
+//   let bad : Type := when i1;
+//   -- type mismatch: expected `Type`, but `when i1` has type `SSet`
+//
+// A face can only be ASSUMED, by binding a variable of type `when phi`:
+//
+//     \o : when phi. body           -- phi holds inside body
+//     forall o : when phi. B        -- phi holds inside B
+//     when phi -> B                 -- phi holds inside B
+//
+// There is exactly one proof term, `always`. The checker accepts
+// `always : when psi` exactly when the faces assumed so far imply psi. You
+// never build a proof by hand; the checker works out the implication for
+// you. With nothing assumed, only the trivial face is provable:
+
+check always : when i1;
+
+// With a face assumed, `always` proves it:
+
+check (\i : I. \o : when i. (always : when i))
+    : forall i : I. when i -> when i;
+
+// The implication is ordinary reasoning with "and", "or" and "not".
+// An "or" follows from either side:
+
+check (\i : I. \j : I. \o : when i. (always : when (max i j)))
+    : forall i : I. forall j : I. when i -> when (max i j);
+
+// An "and" gives both sides:
+
+check (\i : I. \j : I. \o : when (min i j). (always : when j))
+    : forall i : I. forall j : I. when (min i j) -> when j;
+
+// `neg` swaps "and" with "or". "Not (i = 1 or j = 1)" means i = 0 and j = 0:
+
+check (\i : I. \j : I. \o : when (neg (max i j)). (always : when (neg i)))
+    : forall i : I. forall j : I. when (neg (max i j)) -> when (neg i);
+
+// Here are some things you cannot prove. First, with nothing assumed about
+// i, we might be anywhere on the line, so `when i` does not hold:
+//
+//   check (\i : I. always) : forall i : I. when i;
+//   -- face `i` does not hold here
+//
+// "i = 0 or i = 1" fails at i = 1/2. The boundary is not the whole line:
+//
+//   check (\i : I. (always : when (max i (neg i))))
+//       : forall i : I. when (max i (neg i));
+//   -- face `max i (neg i)` does not hold here
+//
+// Knowing "i = 1 or j = 1" does not tell you which one holds:
+//
+//   check (\i : I. \j : I. \o : when (max i j). (always : when i))
+//       : forall i : I. forall j : I. when (max i j) -> when i;
+//   -- face `i` does not hold here
+//
+// And you cannot postulate a face that does not hold:
+//
+//   axiom boom : when i0;
+//   -- axiom `boom` would assert the face `i0`, which does not hold; a face
+//   --   can only be assumed by binding a variable of type `when phi`
+//
+// A bound variable `o : when phi` is just another name for `always`. You may
+// pass `o` wherever a proof is expected. The checker treats every proof as
+// `always`; all that matters is the face that binding `o` assumed.
+
+////////////////////////////////////////////////////////////////////////////////
+// 3. Partial elements
+////////////////////////////////////////////////////////////////////////////////
+//
+// A PARTIAL ELEMENT of A on the face phi is a function
+//
+//     when phi -> A
+//
+// Read it as "an element of A that exists only at the points of the face
+// phi". Inside its body, phi is assumed. There is no separate type former
+// for partial elements: they are ordinary functions out of `when phi`.
+//
+// Since `when phi` is in SSet, so is `when phi -> A` (see section 2).
+
+check (when i1 -> Nat) : SSet;
+
+// On the face i1, which is the whole cube, a partial element is just an
+// ordinary element in disguise. Apply it to `always` to get the value:
+
+let total : when i1 -> Nat := \o. zero;
+
+eval total always; // => zero
+
+// To use a partial element you must be on its face. This is a type error,
+// because nothing says i = 1:
+//
+//   let half : forall i : I. when i -> Nat := \i. \o. zero;
+//   check (\i : I. half i always) : I -> Nat;
+//   -- face `i` does not hold here
+//
+// This is the familiar rule that a function needs its argument, here a proof
+// of a face. You can, however, use a partial element on a smaller face than
+// its own; section 4 shows how.
+
+////////////////////////////////////////////////////////////////////////////////
+// 4. Building partial elements by cases: `or`
+////////////////////////////////////////////////////////////////////////////////
+//
+// The interesting partial elements are defined by cases on a face:
+//
+//     or phi psi A u v  :  forall o : when (max phi psi). A o
+//
+//       u : forall o : when phi. A always     -- the value on the face phi
+//       v : forall o : when psi. A always     -- the value on the face psi
+//
+// The result is defined on the union `max phi psi`. Usually `A` is a
+// constant family `\o. X`, and the result is just a partial element of X.
+//
+// Two rules:
+//
+//   * Each branch is checked with its own face assumed.
+//   * The branches must AGREE where the two faces overlap. The checker
+//     requires `u always` and `v always` to be equal under `min phi psi`.
+//     It checks this where you write the `or`.
+//
+// First example: zero at i = 0 and one at i = 1. This is a partial element
+// on the boundary of i. The two faces do not overlap (`min (neg i) i` is
+// empty, section 1), so there is nothing to agree on.
+
+let ends : forall i : I. when (max (neg i) i) -> Nat :=
+    \i. or (neg i) i (\o. Nat) (\o. zero) (\o. one);
+
+eval ends i0 always; // => zero
+eval ends i1 always; // => succ zero
+
+// Using a partial element on a smaller face: on the face i we are on the
+// boundary of i, so we may apply `ends i`:
+
+check (\i : I. \o : when i. ends i o) : forall i : I. when i -> Nat;
+
+// You have to write that restriction out as a lambda, as above. A partial
+// element on one face does not count as a partial element on another face,
+// so this is a type error:
+//
+//   check (\i : I. ends i) : forall i : I. when i -> Nat;
+//   -- type mismatch: expected `when i -> Nat`, but `ends i` has type
+//   --   `when (max i (neg i)) -> Nat`
+//
+// Overlapping faces. The faces j = 1 and i = 0 meet at the corner where
+// i = 0 and j = 1. There the first branch is `p i0`, which is `zero`
+// because paths compute at their endpoints. That matches the second branch,
+// so this `or` is accepted:
+
+let corner : forall i : I. forall j : I. when (max j (neg i)) -> Nat :=
+    \i. \j. or j (neg i) (\o. Nat) (\o. p i) (\o. zero);
+
+// If the branches disagree on the overlap, the `or` is a type error. Here
+// the two faces are both `i`, so they overlap everywhere, and zero is not
+// succ zero:
+//
+//   check (\i : I. or i i (\o. Nat) (\o. zero) (\o. succ zero))
+//       : forall i : I. when i -> Nat;
+//   -- `or` branches disagree on `min i i`: `zero` vs `succ zero`
+//
+// A disagreement at a single corner is just as fatal. At i = 0, j = 1 the
+// first branch is `p i0 = zero`, but the second is `p i1 = one`:
+//
+//   check (\i : I. \j : I. or j (neg i) (\o. Nat) (\o. p i) (\o. p j))
+//       : forall i : I. forall j : I. when (max j (neg i)) -> Nat;
+//   -- `or` branches disagree on `min j (neg i)`: `p i` vs `p j`
+//
+// `or` combines two faces. For more, nest it. Here is a partial element on
+// three sides of the (i, j) square: i = 0, i = 1 and j = 0. Each place where
+// two of those sides meet is checked for agreement.
+
+let three : forall i : I. forall j : I.
+            when (max (neg i) (max i (neg j))) -> Nat :=
+    \i. \j. or (neg i) (max i (neg j)) (\o. Nat)
+                (\o. zero)
+                (or i (neg j) (\o. Nat) (\o. one) (\o. p i));
+
+eval three i1 i0 always; // => succ zero
+
+// The family `A` does not have to be constant. It can itself be a partial
+// element, here a partial element of Type, so that different branches have
+// different types:
+
+axiom Bool : Type;
+axiom true : Bool;
+
+let fam : forall i : I. when (max (neg i) i) -> Type :=
+    \i. or (neg i) i (\o. Type) (\o. Nat) (\o. Bool);
+
+let dep : forall i : I. forall o : when (max (neg i) i). fam i o :=
+    \i. or (neg i) i (fam i) (\o. zero) (\o. true);
+
+eval dep i0 always; // => zero
+eval dep i1 always; // => true
+
+////////////////////////////////////////////////////////////////////////////////
+// 5. Computation does not look at faces
+////////////////////////////////////////////////////////////////////////////////
+//
+// `or phi psi A u v always` computes to `u always` only when phi is
+// literally i1, and to `v always` only when psi is literally i1. With a
+// variable, it does not compute:
+//
+//     ends i0 always    computes to  zero
+//     ends i always     does not compute: i is just a variable
+//
+// Assumed faces never change how a term computes. They change which terms
+// the checker considers EQUAL. That is the subject of the next section.
+
+////////////////////////////////////////////////////////////////////////////////
+// 6. Equality under a face
+////////////////////////////////////////////////////////////////////////////////
+//
+// Suppose we have assumed `o : when (neg i)`. We are then on the side where
+// i = 0, so `ends i always` ought to equal `ends i0 always`, which is
+// `zero`. The checker knows this. To decide whether `a` and `b` are equal,
+// it:
+//
+//   1. combines all assumed faces with "and", and writes the result as an
+//      "or" of clauses (section 1);
+//   2. throws away clauses that cannot hold, such as "i = 1 and i = 0";
+//   3. in each remaining clause, replaces each variable the clause fixes by
+//      i0 or i1, in both a and b, and computes;
+//   4. says "equal" if and only if a and b come out equal in EVERY
+//      remaining clause.
+//
+// So assuming a face is a way to make a definitional equation hold, for
+// equations of the form "variable = endpoint". Since a face can only fix
+// variables to endpoints, this procedure always terminates.
+//
+// On the side i = 0, `ends i always` is equal to `zero`:
+
+check (\i : I. \o : when (neg i). refl Nat zero)
+    : forall i : I. when (neg i) -> ends i always = zero;
+
+// On the side i = 1, it is equal to `one`. A path computes at its endpoints,
+// so after replacing i by i1, `p i` is `one` as well:
+
+check (\i : I. \o : when i. refl Nat one)
+    : forall i : I. when i -> ends i always = one;
+
+check (\i : I. \o : when i. refl Nat one)
+    : forall i : I. when i -> p i = one;
+
+// After the replacement, formulas simplify too. On the corner where
+// i = 1 and j = 1, `max i (neg j)` is `max i1 i0`, which is i1:
+
+check (\i : I. \j : I. \o : when (min i j). refl Nat one)
+    : forall i : I. forall j : I.
+      when (min i j) -> p (max i (neg j)) = one;
+
+// An "or" in the assumptions means a case split. Under "i = 1 or j = 1"
+// there are two clauses. In both, `max i j` becomes i1, so the equation
+// holds in both:
+
+check (\i : I. \j : I. \o : when (max i j). refl Nat one)
+    : forall i : I. forall j : I. when (max i j) -> p (max i j) = one;
+
+// The same case split can refute an equation. On the boundary of i, the
+// clause i = 0 is fine. But in the clause i = 1, `ends i always` is `one`,
+// not `zero`, so this is a type error:
+//
+//   check (\i : I. \o : when (max (neg i) i). refl Nat zero)
+//       : forall i : I. when (max (neg i) i) -> ends i always = zero;
+//   -- type mismatch: expected `or (neg i) i (\ o . Nat) (\ o . zero)
+//   --   (\ o . succ zero) always = zero`, but `refl Nat zero` has type
+//   --   `zero = zero`
+
+////////////////////////////////////////////////////////////////////////////////
+// 7. When two partial elements are equal
+////////////////////////////////////////////////////////////////////////////////
+//
+// A partial element on phi has no values off phi. So two partial elements
+// on phi are equal when they agree ON phi, whatever their bodies say
+// elsewhere. The checker compares them with the procedure of section 6,
+// using the face phi.
+//
+// We can't write `=` between partial elements (section 2). To watch the
+// checker compare them anyway, we use a type family that takes a partial
+// element as an argument. Two types `P i u` and `P i v` are equal exactly
+// when the partial elements u and v are equal.
+
+axiom P : forall i : I. (when i -> Nat) -> Type;
+
+// On the face i, `ends i o` is one, so these two partial elements are equal:
+
+check (\i : I. \x : P i (\o. ends i o). (x : P i (\o. one)))
+    : forall i : I. P i (\o. ends i o) -> P i (\o. one);
+
+// On the face i, `ends i o` is one, not zero, so these two differ:
+//
+//   check (\i : I. \x : P i (\o. ends i o). (x : P i (\o. zero)))
+//       : forall i : I. P i (\o. ends i o) -> P i (\o. zero);
+//   -- type mismatch: expected `P i (\ o . zero)`, but `x` has type ...
+//
+// A partial element is also equal to the lambda that applies it to its
+// proof. In ordinary type theory this is the eta rule for functions:
+
+axiom u : forall i : I. when i -> Nat;
+
+check (\i : I. \x : P i (u i). (x : P i (\o. u i o)))
+    : forall i : I. P i (u i) -> P i (u i);
+
+// Since every proof is `always`, a partial element cannot tell two proofs
+// apart. `ends i o1` and `ends i o2` are the same term:
+
+check (\i : I. \o1 : when i. \o2 : when i. refl Nat (ends i o1))
+    : forall i : I. forall o1 : when i. forall o2 : when i.
+      ends i o1 = ends i o2;
+
+////////////////////////////////////////////////////////////////////////////////
+// 8. The empty face and `never`
+////////////////////////////////////////////////////////////////////////////////
+//
+// If the assumed faces cannot hold together, step 2 of section 6 throws away
+// every clause. Step 4 then has nothing to check, so ANY two terms are equal,
+// even at different types. That is the right answer: such a context
+// describes no points at all, so anything is true there.
+
+check (\o : when i0. (refl Nat zero : zero = one))
+    : when i0 -> zero = one;
+
+check (\o : when i0. (zero : Type))
+    : when i0 -> Type;
+
+// The empty face need not be written `i0`. `min i (neg i)` is not the
+// constant i0, but its face is empty (section 1):
+
+check (\i : I. \o : when (min i (neg i)). (refl Nat zero : zero = one))
+    : forall i : I. when (min i (neg i)) -> zero = one;
+
+// So a partial element on i0 can be anything, and all of them are equal.
+// `never` is the standard one. You use it when you want to give no walls at
+// all, for example to hcomp.
+
+check (\A : Type. never (\o. A)) : forall A : Type. when i0 -> A;
+
+////////////////////////////////////////////////////////////////////////////////
+// 9. Putting it together: an open box
+////////////////////////////////////////////////////////////////////////////////
+//
+// To compose two paths pab : a = b and qbc : b = c, draw a square in i
+// (horizontal) and j (vertical):
+//
+//                  a  . . . . . . . .  c        <- the lid: a path a = c
+//                  ^                   ^
+//                  |                   |
+//     a, constant  |                   |  qbc j
+//                  |                   |
+//                  a  ---------------> b
+//                          pab i                <- the floor (j = 0)
+//
+// The two walls sit on the boundary of i, at every height j. So the walls
+// are, for each j, a partial element on `max (neg i) i`:
+
+axiom A   : Type;
+axiom a   : A;
+axiom b   : A;
+axiom c   : A;
+axiom pab : a = b;
+axiom qbc : b = c;
+
+let walls : forall i : I. I -> when (max (neg i) i) -> A :=
+    \i. \j. or (neg i) i (\o. A) (\o. a) (\o. qbc j);
+
+// The walls have to meet the floor. At height j = 0, on the boundary of i,
+// the walls must equal the floor `pab i`. This is an equation under a face,
+// so section 6 lets us check it:
+
+check (\i : I. \o : when (max (neg i) i). refl A (pab i))
+    : forall i : I. when (max (neg i) i) -> walls i i0 always = pab i;
+
+// At height j = 1 the walls do not match the floor. In the clause i = 1
+// they give `c`, but `pab i1` is `b`, so this is a type error:
+//
+//   check (\i : I. \o : when (max (neg i) i). refl A (pab i))
+//       : forall i : I. when (max (neg i) i) -> walls i i1 always = pab i;
+//   -- type mismatch: expected `or (neg i) i (\ o . A) (\ o . a) (\ o . c)
+//   --   always = pab i`, but `refl A (pab i)` has type `pab i = pab i`
+//
+// The walls (a partial element on a face), the floor, and the fact that they
+// meet: this is exactly the input to hcomp. hcomp's job is to produce the lid.
+
+////////////////////////////////////////////////////////////////////////////////
+// 10. One thing the checker does not do
+////////////////////////////////////////////////////////////////////////////////
+//
+// A face can be built from any interval expression, not just variables. For
+// example `f n`, where `f : Nat -> I`. The implication check of section 2
+// treats `f n` like a variable, so this works:
+
+axiom f : Nat -> I;
+axiom n : Nat;
+
+check (\i : I. \o : when (f n). (always : when (max (f n) i)))
+    : forall i : I. when (f n) -> when (max (f n) i);
+
+// But step 3 of section 6 only replaces VARIABLES by endpoints. Under the
+// assumption `f n`, the checker does not replace `f n` by i1. So some true
+// equations are not recognized. This equation is true, but the checker
+// reports a type error:
+//
+//   check (\o : when (f n). refl Nat one) : when (f n) -> p (f n) = one;
+//   -- type mismatch: expected `p (f n) = succ zero`, but `refl Nat one`
+//   --   has type `succ zero = succ zero`
+//
+// The checker never accepts a false equation this way. It only misses some
+// true ones. In practice, faces built from variables are all you need.
+
+////////////////////////////////////////////////////////////////////////////////
+// Summary
+////////////////////////////////////////////////////////////////////////////////
+//
+//   face phi              the points where phi = 1; min = and, max = or,
+//                         neg i = "i is 0"; only fixes variables to 0 or 1
+//   when phi : SSet       evidence that phi holds; all proofs are equal
+//   o : when phi          a binder that assumes phi in its scope
+//   always                the only proof; accepted at `when psi` whenever
+//                         the assumed faces imply psi
+//   when phi -> A         a partial element of A on phi
+//   or phi psi A u v      u on phi, v on psi; they must agree on min phi psi
+//   never                 the partial element on the empty face i0
+//   equality              checked in every clause of the assumed faces,
+//                         after fixing the variables to 0 or 1; no clauses
+//                         means every pair of terms is equal
+//   partial elements      equal when they agree on their face

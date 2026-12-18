@@ -1,0 +1,86 @@
+////////////////////////////////////////////////////////////////////////////////
+// Stage 2: faces and partial elements
+////////////////////////////////////////////////////////////////////////////////
+
+// ---- Prelude (copied between stage files) ----------------------------------
+
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+
+let one : Nat := succ zero;
+let two : Nat := succ one;
+
+let refl : forall A : Type. forall a : A. a = a :=
+    \A. \a. \i. a;
+
+// ---- Faces ---------------------------------------------------------------------
+
+check when i1 : SSet;
+check (when i1 -> Nat) : SSet;      // partial elements are not Kan
+check always : when i1;
+
+// On a face, `always` is available; faces are monotone.
+check (\i : I. \o : when i. (always : when i)) : forall i : I. when i -> when i;
+check (\i : I. \j : I. \o : when i. (always : when (max i j)))
+    : forall i : I. forall j : I. when i -> when (max i j);
+check (\i : I. \j : I. \o : when (min i j). (always : when j))
+    : forall i : I. forall j : I. when (min i j) -> when j;
+
+// Any total element is a partial element.
+let total : when i1 -> Nat := \o. zero;
+
+// ---- Systems ---------------------------------------------------------------------
+
+// zero on the left end, one on the right end.
+let ends : forall i : I. when (max (neg i) i) -> Nat :=
+    \i. or (neg i) i (\o. Nat) (\o. zero) (\o. one);
+
+eval ends i0 always; // => zero
+eval ends i1 always; // => succ zero
+
+// Overlapping faces must agree; here they do, because of path endpoints.
+axiom p : zero = one;
+let corner : forall i : I. forall j : I. when (max i j) -> Nat :=
+    \i. \j. or i j (\o. Nat) (\o. p j) (\o. p i);
+
+// ---- Conversion under faces -----------------------------------------------------
+
+// Under `o : when (neg i)`, the kernel knows i = i0, so `ends i always` is zero.
+check (\i : I. \o : when (neg i). (refl Nat zero : ends i always = zero))
+    : forall i : I. when (neg i) -> zero = zero;
+
+// Under `o : when i`, it is one.
+check (\i : I. \o : when i. (refl Nat one : ends i always = one))
+    : forall i : I. when i -> one = one;
+
+// Path endpoints and faces work together.
+check (\i : I. \o : when i. (refl Nat one : p i = one))
+    : forall i : I. when i -> one = one;
+
+// Proof irrelevance: the proof argument doesn't matter.
+check (\i : I. \o : when (max (neg i) i). (refl Nat (ends i o) : ends i o = ends i always))
+    : forall i : I. forall o : when (max (neg i) i). ends i o = ends i o;
+
+// ---- The empty system ------------------------------------------------------------
+
+check (\A : Type. never (\o. A)) : forall A : Type. when i0 -> A;
+
+// An inconsistent face proves anything.
+check (\o : when i0. (refl Nat zero : zero = one)) : when i0 -> zero = one;
+
+// ---- Faces in arrows, and comparing partial elements -----------------------------
+
+// The domain of an arrow is assumed while its codomain is checked.
+check (\i : I. \o : when (neg i). refl Nat zero)
+    : forall i : I. when (neg i) -> ends i always = zero;
+
+// Partial elements are compared only where they are defined.
+axiom P : forall i : I. (when i -> Nat) -> Type;
+check (\i : I. \x : P i (\o. ends i o). (x : P i (\o. one)))
+    : forall i : I. P i (\o. ends i o) -> P i (\o. one);
+
+// Partial elements are eta-expanded.
+axiom u : forall i : I. when i -> Nat;
+check (\i : I. \x : P i (u i). (x : P i (\o. u i o)))
+    : forall i : I. P i (u i) -> P i (u i);

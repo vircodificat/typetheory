@@ -1,0 +1,2 @@
+// expect: does not hold here
+check (\i : I. (always : when (max i (neg i)))) : forall i : I. when (max i (neg i));

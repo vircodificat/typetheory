@@ -1,0 +1,8 @@
+// expect: type mismatch
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+axiom p : zero = succ zero;
+axiom P : forall i : I. forall j : I. (when (max i j) -> Nat) -> Type;
+check (\i : I. \j : I. \x : P i j (\o. p i). (x : P i j (\o. succ zero)))
+    : forall i : I. forall j : I. P i j (\o. p i) -> P i j (\o. succ zero);
