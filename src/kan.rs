@@ -133,9 +133,9 @@ fn hfill_v(k: &Kernel, a: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>, i: &Rc<V>)
 
 fn comp_v(k: &Kernel, line: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>) -> Rc<V> {
     // comp A phi u u0 =
-    //   hcomp (A i1) phi
+    //   hcomp (A 1) phi
     //     (\i. [phi |-> transp (\j. A (max i j)) i (u i)])
-    //     (transp A i0 u0)
+    //     (transp A 0 u0)
     let a_i1 = k.apply(line.clone(), fone());
     let system = {
         let u = u.clone();
@@ -178,7 +178,7 @@ pub fn b_transp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
     let line = &args[0];
     let phi = &args[1];
     let a0 = &args[2];
-    // Generic boundary rule: `transp A phi a ≡ a` when phi is i1.
+    // Generic boundary rule: `transp A phi a ≡ a` when phi is 1.
     if is_one(phi) {
         return Some(a0.clone());
     }
@@ -187,7 +187,7 @@ pub fn b_transp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
     match &*lr {
         // `L i = forall x : A i. B i x` with A not the interval:
         //   v i  = transp (\j. A (max i (neg j))) (max phi i) x1
-        //   transp L phi f = \x1. transp (\i. B i (v i)) phi (f (v i0))
+        //   transp L phi f = \x1. transp (\i. B i (v i)) phi (f (v 0))
         V::Pi { binder, dom, cod, env } if !is_i(dom) => {
             let dom = dom.clone();
             let binder = binder.clone();
@@ -258,8 +258,8 @@ pub fn b_transp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
             }))
         }
         // `L i = exists x : A i. B i x`:
-        //   u i = transp (\j. A (min i j)) (max phi (neg i)) (first (A i0) (B i0) p)
-        //   transp L phi p = [u i1, transp (\i. B i (u i)) phi (second (A i0) (B i0) p)]
+        //   u i = transp (\j. A (min i j)) (max phi (neg i)) (first (A 0) (B 0) p)
+        //   transp L phi p = [u 1, transp (\i. B i (u i)) phi (second (A 0) (B 0) p)]
         V::Sigma { binder, dom, cod, env } => {
             let dom = dom.clone();
             let binder = binder.clone();
@@ -373,7 +373,7 @@ pub fn b_hcomp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
     let phi = &args[1];
     let u = &args[2];
     let u0 = &args[3];
-    // Generic boundary rule: `hcomp A phi u u0 ≡ u i1` when phi is i1.
+    // Generic boundary rule: `hcomp A phi u u0 ≡ u 1` when phi is 1.
     if is_one(phi) {
         return Some(k.apply(u.clone(), fone()));
     }
@@ -400,7 +400,7 @@ pub fn b_hcomp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
         }
         // `A = exists x : A1. B x`:
         //   a i = hfill A1 phi (\i. first A1 B (u i)) (first A1 B p) i
-        //   hcomp A phi u p = [a i1, comp (\i. B (a i)) phi (\i. second A1 B (u i)) (second A1 B p)]
+        //   hcomp A phi u p = [a 1, comp (\i. B (a i)) phi (\i. second A1 B (u i)) (second A1 B p)]
         V::Sigma { binder, dom, cod, env } => {
             let a1 = dom.clone();
             let fam = Rc::new(V::Lam { binder: binder.clone(), body: cod.clone(), env: env.clone() });
@@ -484,7 +484,7 @@ pub fn b_hcomp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
 
 // ------------------------------------------------------- side conditions
 
-/// `transp A phi`: take a fresh `i : I`; under `phi`, `A i ≡ A i0`.
+/// `transp A phi`: take a fresh `i : I`; under `phi`, `A i ≡ A 0`.
 pub fn side_transp(k: &Kernel, c: &Ctx, args: &[Rc<V>]) -> Result<(), String> {
     let a = &args[0];
     let phi = &args[1];
@@ -561,9 +561,9 @@ rule hcomp Nat (\\i. []) ?x := x;
              let tb : forall j : I. (Nat -> Nat) -> Nat -> Nat := \\j. \\f. transp (\\i. Nat -> Nat) j f; \
              let sb : forall j : I. (exists n : Nat. Nat) -> exists n : Nat. Nat := \\j. \\x. transp (\\i. exists n : Nat. Nat) j x; \
              let pb : forall j : I. Nat = Nat -> Nat = Nat := \\j. \\p. transp (\\i. Nat = Nat) j p;";
-        assert_eq!(eval_nf(src, "tb i1 f"), "f");
-        assert_eq!(eval_nf(src, "sb i1 q"), "q");
-        assert_eq!(eval_nf(src, "pb i1 p"), "p");
+        assert_eq!(eval_nf(src, "tb 1 f"), "f");
+        assert_eq!(eval_nf(src, "sb 1 q"), "q");
+        assert_eq!(eval_nf(src, "pb 1 p"), "p");
     }
 
     #[test]
@@ -571,10 +571,10 @@ rule hcomp Nat (\\i. []) ?x := x;
         let src = format!(
             "{PRELUDE}let t : forall j : I. (Nat -> Nat) -> Nat -> Nat := \\j. \\f. transp (\\i. Nat -> Nat) j f;"
         );
-        assert_eq!(eval_nf(&src, "t i1 succ zero"), "succ zero");
+        assert_eq!(eval_nf(&src, "t 1 succ zero"), "succ zero");
         // The Π rule transports the argument backwards and the codomain
         // forwards; at a constant line the whole thing is the identity.
-        assert_eq!(eval_nf(&src, "t i0 succ zero"), "succ zero");
+        assert_eq!(eval_nf(&src, "t 0 succ zero"), "succ zero");
     }
 
     #[test]
@@ -586,8 +586,8 @@ rule hcomp Nat (\\i. []) ?x := x;
              let s : forall j : I. (exists n : Nat. Bool) -> exists n : Nat. Bool := \
              \\j. \\p. transp (\\i. exists n : Nat. Bool) j p;"
         );
-        assert_eq!(eval_nf(&src, "s i1 [two, true]"), "[ succ (succ zero), true ]");
-        assert_eq!(eval_nf(&src, "s i0 [two, true]"), "[ succ (succ zero), true ]");
+        assert_eq!(eval_nf(&src, "s 1 [two, true]"), "[ succ (succ zero), true ]");
+        assert_eq!(eval_nf(&src, "s 0 [two, true]"), "[ succ (succ zero), true ]");
     }
 
     #[test]
@@ -595,8 +595,8 @@ rule hcomp Nat (\\i. []) ?x := x;
         let src = format!(
             "{PRELUDE}let h : forall j : I. Nat -> Nat := \\j. \\x. hcomp Nat (\\i. [j = 1 |-> two]) two;"
         );
-        assert_eq!(eval_nf(&src, "h i1 two"), "succ (succ zero)");
-        assert_eq!(eval_nf(&src, "h i0 two"), "succ (succ zero)");
+        assert_eq!(eval_nf(&src, "h 1 two"), "succ (succ zero)");
+        assert_eq!(eval_nf(&src, "h 0 two"), "succ (succ zero)");
     }
 
     #[test]
@@ -612,10 +612,10 @@ rule hcomp Nat (\\i. []) ?x := x;
     fn hfill_boundaries() {
         let src = format!(
             "{PRELUDE}axiom p : one = two;\
-             let f : forall j : I. Nat := \\j. hfill Nat (\\i. [j = 1 |-> p i]) one i1;"
+             let f : forall j : I. Nat := \\j. hfill Nat (\\i. [j = 1 |-> p i]) one 1;"
         );
-        assert_eq!(eval_nf(&src, "f i1"), "succ (succ zero)");
-        assert_eq!(eval_nf(&src, "f i0"), "succ zero");
+        assert_eq!(eval_nf(&src, "f 1"), "succ (succ zero)");
+        assert_eq!(eval_nf(&src, "f 0"), "succ zero");
     }
 
     #[test]
@@ -673,14 +673,14 @@ rule label ?A ?B (sup ?A ?B ?a ?g) := a;
 rule transp (\\i. Bool) ?phi ?x := x;
 rule transp (\\i. Void) ?phi ?x := x;
 rule transp (\\i. W (?A i) (?B i)) ?phi (sup ?A0 ?B0 ?a ?g) :=
-    sup (A i1) (B i1)
+    sup (A 1) (B 1)
         (transp A phi a)
         (\\b. transp (\\i. W (A i) (B i)) phi
                (g (transp (\\j. B (neg j) (transp (\\k. A (min (neg j) k)) (max phi j) a)) phi b)));
 rule hcomp (W ?A ?B) (\\i. []) ?x := x;
 let refl : forall A : Type. forall a : A. a = a := \\A. \\a. \\i. a;
 let coerce : forall A : Type. forall B : Type. A = B -> A -> B :=
-    \\A. \\B. \\p. \\a. transp (\\i. p i) i0 a;
+    \\A. \\B. \\p. \\a. transp (\\i. p i) 0 a;
 let leaf : W Bool (\\b. Void) := sup Bool (\\b. Void) true (\\v. absurd (W Bool (\\b. Void)) v);
 ";
         // The transp rule fires on the constant line, producing a `sup`

@@ -1,3 +1,3 @@
 // expect: type mismatch
 axiom F : I -> Type;
-check (\i : I. \x : F (min i (neg i)). x) : forall i : I. F (min i (neg i)) -> F i0;
+check (\i : I. \x : F (min i (neg i)). x) : forall i : I. F (min i (neg i)) -> F 0;

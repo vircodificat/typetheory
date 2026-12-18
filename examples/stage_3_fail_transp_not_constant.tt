@@ -1,4 +1,4 @@
 // expect: `transp` line is not constant
 axiom P : I -> Type;
-axiom x : P i0;
-check transp P i1 x : P i1;
+axiom x : P 0;
+check transp P 1 x : P 1;

@@ -51,7 +51,7 @@ rule hcomp Nat  (\i. []) ?x := x;
 // ---- Coerce, J, subst -----------------------------------------------------
 
 let coerce : forall A : Type. forall B : Type. A = B -> A -> B :=
-    \A. \B. \p. \a. transp (\i. p i) i0 a;
+    \A. \B. \p. \a. transp (\i. p i) 0 a;
 
 let subst : forall A : Type. forall P : A -> Type.
             forall x : A. forall y : A. x = y -> P x -> P y :=
@@ -61,7 +61,7 @@ let J : forall A : Type. forall a : A.
         forall P : (forall b : A. a = b -> Type).
         P a (refl A a) ->
         forall b : A. forall p : a = b. P b p :=
-    \A. \a. \P. \d. \b. \p. transp (\i. P (p i) (\j. p (min i j))) i0 d;
+    \A. \a. \P. \d. \b. \p. transp (\i. P (p i) (\j. p (min i j))) 0 d;
 
 // J computes on refl only up to a path (no regularity), as in Cubical Agda.
 let JRefl : forall A : Type. forall a : A.
@@ -73,7 +73,7 @@ let JRefl : forall A : Type. forall a : A.
 eval coerce Nat Nat (refl Type Nat) two;                                    // => succ (succ zero)
 eval coerce (Nat -> Nat) (Nat -> Nat) (refl Type (Nat -> Nat)) succ two;    // => succ (succ (succ zero))
 eval first Nat (\n. Bool) (coerce (exists n : Nat. Bool) (exists n : Nat. Bool) (refl Type (exists n : Nat. Bool)) [two, true]); // => succ (succ zero)
-eval coerce (one = one) (one = one) (refl Type (one = one)) (refl Nat one) i0; // => succ zero
+eval coerce (one = one) (one = one) (refl Type (one = one)) (refl Nat one) 0; // => succ zero
 eval J Nat zero (\b. \p. Nat) two zero (refl Nat zero);                        // => succ (succ zero)
 
 // ---- Composition -------------------------------------------------------------
@@ -83,19 +83,19 @@ let trans : forall A : Type. forall x : A. forall y : A. forall z : A.
     \A. \x. \y. \z. \p. \q. \j.
         hcomp A (\i. [j = 0 |-> x, j = 1 |-> q i]) (p j);
 
-eval trans Nat one one one (refl Nat one) (refl Nat one) i0; // => succ zero
-eval trans Nat one one one (refl Nat one) (refl Nat one) i1; // => succ zero
+eval trans Nat one one one (refl Nat one) (refl Nat one) 0; // => succ zero
+eval trans Nat one one one (refl Nat one) (refl Nat one) 1; // => succ zero
 
-check (\p : one = two. \q : two = three. refl Nat (trans Nat one two three p q i1))
-    : forall p : one = two. forall q : two = three. trans Nat one two three p q i1 = three;
+check (\p : one = two. \q : two = three. refl Nat (trans Nat one two three p q 1))
+    : forall p : one = two. forall q : two = three. trans Nat one two three p q 1 = three;
 
 // A full face takes the lid; the empty system at Nat returns the base.
 eval hcomp Nat (\i. [true |-> two]) two;               // => succ (succ zero)
 eval hcomp Nat (\i. []) two;                         // => succ (succ zero)
 
-// hfill connects the base (at i0) to the lid (at i1).
-check (\p : one = two. refl Nat (hfill Nat (\i. [true |-> p i]) one i1))
-    : forall p : one = two. hfill Nat (\i. [true |-> p i]) one i1 = two;
+// hfill connects the base (at 0) to the lid (at 1).
+check (\p : one = two. refl Nat (hfill Nat (\i. [true |-> p i]) one 1))
+    : forall p : one = two. hfill Nat (\i. [true |-> p i]) one 1 = two;
 
 // Composition at a function type works pointwise.
 eval hcomp (Nat -> Nat) (\i. [true |-> succ]) succ two; // => succ (succ (succ zero))
@@ -111,7 +111,7 @@ rule label ?A ?B (sup ?A ?B ?a ?g) := a;
 // Coerce pushes into `sup`. The subtree index b is transported backwards
 // along B over the filler of `a`.
 rule transp (\i. W (?A i) (?B i)) ?phi (sup ?A0 ?B0 ?a ?g) :=
-    sup (A i1) (B i1)
+    sup (A 1) (B 1)
         (transp A phi a)
         (\b. transp (\i. W (A i) (B i)) phi
                (g (transp (\j. B (neg j) (transp (\k. A (min (neg j) k)) (max phi j) a)) phi b)));

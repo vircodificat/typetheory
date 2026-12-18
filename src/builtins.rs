@@ -28,21 +28,20 @@ pub static BUILTINS: &[Builtin] = &[
         side: None,
     },
     Builtin { name: "I", ty: "IUniv", arity: 0, reduce: None, side: None },
-    Builtin { name: "i0", ty: "I", arity: 0, reduce: Some(b_i0), side: None },
-    Builtin { name: "i1", ty: "I", arity: 0, reduce: Some(b_i1), side: None },
+
     Builtin { name: "neg", ty: "I -> I", arity: 1, reduce: Some(b_neg), side: None },
     Builtin { name: "min", ty: "I -> I -> I", arity: 2, reduce: Some(b_min), side: None },
     Builtin { name: "max", ty: "I -> I -> I", arity: 2, reduce: Some(b_max), side: None },
     Builtin {
         name: "PathP",
-        ty: "forall A : I -> Type. A i0 -> A i1 -> Type",
+        ty: "forall A : I -> Type. A 0 -> A 1 -> Type",
         arity: 3,
         reduce: Some(b_pathp),
         side: None,
     },
     Builtin {
         name: "transp",
-        ty: "forall A : I -> Type. forall phi : I. A i0 -> A i1",
+        ty: "forall A : I -> Type. forall phi : I. A 0 -> A 1",
         arity: 3,
         reduce: Some(kan::b_transp),
         side: Some((2, kan::side_transp)),
@@ -111,14 +110,6 @@ fn b_iuniv(_k: &Kernel, _args: &[Rc<V>]) -> Option<Rc<V>> {
 
 fn b_sset(_k: &Kernel, _args: &[Rc<V>]) -> Option<Rc<V>> {
     Some(Rc::new(V::SSet))
-}
-
-fn b_i0(_k: &Kernel, _args: &[Rc<V>]) -> Option<Rc<V>> {
-    Some(Rc::new(V::Formula(Formula::zero())))
-}
-
-fn b_i1(_k: &Kernel, _args: &[Rc<V>]) -> Option<Rc<V>> {
-    Some(Rc::new(V::Formula(Formula::one())))
 }
 
 fn b_neg(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {

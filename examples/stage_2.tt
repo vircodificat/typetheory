@@ -26,11 +26,11 @@ axiom p : zero = one;
 
 // ---- Total systems -----------------------------------------------------------
 
-// The face i1 holds everywhere, so a system on it is total.
+// The face 1 holds everywhere, so a system on it is total.
 check [true |-> zero] : Nat;
 eval ([true |-> zero] : Nat);                       // => zero
 
-// A branch on a true face is taken; branches on i0 are ignored.
+// A branch on a true face is taken; branches on 0 are ignored.
 eval ([false |-> one, true |-> zero, false |-> two] : Nat); // => zero
 
 // ---- Systems under a face ----------------------------------------------------
@@ -41,19 +41,19 @@ eval ([false |-> one, true |-> zero, false |-> two] : Nat); // => zero
 let ends : I -> Nat :=
     \i. hcomp Nat (\k. [i = 0 \/ i = 1 |-> [i = 0 |-> zero, i = 1 |-> one]]) (p i);
 
-eval ends i0; // => zero
-eval ends i1; // => succ zero
+eval ends 0; // => zero
+eval ends 1; // => succ zero
 
 // Overlapping faces must agree; here they do, at the corner i = j = 1.
 let corner : I -> I -> Nat :=
     \i. \j. hcomp Nat (\k. [i = 1 |-> p j, j = 1 |-> p i]) (p (min i j));
 
-eval corner i1 i0; // => zero
-eval corner i0 i1; // => zero
+eval corner 1 0; // => zero
+eval corner 0 1; // => zero
 
 // ---- Conversion under faces --------------------------------------------------
 
-// Under the face `neg i`, the kernel knows i = i0, so `p i` is zero.
+// Under the face `neg i`, the kernel knows i = 0, so `p i` is zero.
 check (\i : I. hcomp (zero = zero) (\k. [i = 0 |-> (refl Nat zero : p i = zero)]) (refl Nat zero))
     : I -> zero = zero;
 

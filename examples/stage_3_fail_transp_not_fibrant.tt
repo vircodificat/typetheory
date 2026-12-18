@@ -1,2 +1,2 @@
 // expect: has type `SSet`
-check (\x : SSet. transp (\i. SSet) i0 x) : SSet -> SSet;
+check (\x : SSet. transp (\i. SSet) 0 x) : SSet -> SSet;

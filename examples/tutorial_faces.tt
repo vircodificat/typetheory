@@ -52,7 +52,7 @@ axiom p : zero = one;
 // Think of an interval variable as ranging over the real numbers from 0 to 1.
 // The interval operations then act like this:
 //
-//     0, 1         the constants 0 and 1 (also written i0, i1)
+//     0, 1         the constants 0 and 1
 //     min x y      the smaller of x and y
 //     max x y      the larger of x and y
 //     neg x        1 - x
@@ -124,7 +124,7 @@ eval ([false |-> two, true |-> zero] : Nat); // => zero
 // With nothing known about i, we might be anywhere on the line, so the face
 // `i = 1` does not cover:
 //
-//   check (\i : I. [i = 1 |-> zero]) : I -> Nat;
+   check (\i : I. [i = 1 |-> zero]) : I -> Nat;
 //   -- system faces `i = 1` do not cover the context
 //
 // "i = 0 or i = 1" fails at i = 1/2. The boundary is not the whole line:
@@ -187,15 +187,15 @@ check (\i : I. \j : I. hcomp Nat (\k. [i = 0 /\ j = 0 |-> [i = 0 |-> zero]]) zer
 let ends : I -> Nat :=
     \i. hcomp Nat (\k. [i = 0 \/ i = 1 |-> [i = 0 |-> zero, i = 1 |-> one]]) (p i);
 
-eval ends i0; // => zero
-eval ends i1; // => succ zero
+eval ends 0; // => zero
+eval ends 1; // => succ zero
 
 ////////////////////////////////////////////////////////////////////////////////
 // 4. Agreement on overlaps
 ////////////////////////////////////////////////////////////////////////////////
 //
 // The faces j = 1 and i = 0 meet at the corner where i = 0 and j = 1. There
-// the first branch is `p i0`, which is `zero` because paths compute at their
+// the first branch is `p 0`, which is `zero` because paths compute at their
 // endpoints. That matches the second branch, so this system is accepted:
 
 check (\i : I. \j : I. hcomp Nat (\k. [j = 1 |-> p i, i = 0 |-> zero]) (p (min i j)))
@@ -208,7 +208,7 @@ check (\i : I. \j : I. hcomp Nat (\k. [j = 1 |-> p i, i = 0 |-> zero]) (p (min i
 //   -- system branches disagree on `i = 1`: `zero` vs `succ zero`
 //
 // A disagreement at a single corner is just as fatal. At i = 0, j = 1 the
-// first branch is `p i0 = zero`, but the second is `p i1 = one`:
+// first branch is `p 0 = zero`, but the second is `p 1 = one`:
 //
 //   check (\i : I. \j : I. hcomp Nat (\k. [j = 1 |-> p i, i = 0 |-> p j]) zero)
 //       : I -> I -> Nat;
@@ -221,7 +221,7 @@ check (\i : I. \j : I. hcomp Nat (\k. [j = 1 |-> p i, i = 0 |-> zero]) (p (min i
 let three : I -> I -> Nat :=
     \i. \j. hcomp Nat (\k. [i = 0 |-> zero, i = 1 |-> one, j = 0 |-> p i]) (p i);
 
-eval three i1 i0; // => succ zero
+eval three 1 0; // => succ zero
 
 // Branches may themselves be systems. A nested system is checked under the
 // faces of all enclosing branches:
@@ -236,19 +236,19 @@ check (\i : I. \j : I. hcomp Nat (\k. [i = 1 \/ j = 1 |-> [i = 1 |-> one, j = 1 
 // Assumed faces never change how a term computes. A system with a variable
 // face does not compute:
 //
-//     ends i0    computes to  zero
+//     ends 0    computes to  zero
 //     ends i     does not compute: i is just a variable
 //
 // Faces change which terms the checker considers EQUAL. Suppose we are in a
 // branch on the face `i = 0`. We are then on the side where i = 0, so `p i`
-// ought to equal `p i0`, which is `zero`. The checker knows this. To decide
+// ought to equal `p 0`, which is `zero`. The checker knows this. To decide
 // whether `a` and `b` are equal, it:
 //
 //   1. combines all assumed faces with "and", and writes the result as an
 //      "or" of clauses (section 1);
 //   2. throws away clauses that cannot hold, such as "i = 1 and i = 0";
 //   3. in each remaining clause, replaces each variable the clause fixes by
-//      i0 or i1, in both a and b, and computes;
+//      0 or 1, in both a and b, and computes;
 //   4. says "equal" if and only if a and b come out equal in EVERY
 //      remaining clause.
 //
@@ -266,14 +266,14 @@ check (\i : I. hcomp (one = one) (\k. [i = 1 |-> (refl Nat one : p i = one)]) (r
     : I -> one = one;
 
 // After the replacement, formulas simplify too. On the corner where
-// i = 1 and j = 1, `max i (neg j)` is `max i1 i0`, which is i1:
+// i = 1 and j = 1, `max i (neg j)` is `max 1 0`, which is 1:
 
 check (\i : I. \j : I.
         hcomp (one = one) (\k. [i = 1 /\ j = 1 |-> (refl Nat one : p (max i (neg j)) = one)]) (refl Nat one))
     : I -> I -> one = one;
 
 // An "or" in the assumptions means a case split. Under "i = 1 or j = 1"
-// there are two clauses. In both, `max i j` becomes i1:
+// there are two clauses. In both, `max i j` becomes 1:
 
 check (\i : I. \j : I.
         hcomp (one = one) (\k. [i = 1 \/ j = 1 |-> (refl Nat one : p (max i j) = one)]) (refl Nat one))
@@ -400,7 +400,7 @@ check hcomp Nat (\k. [f n = 1 |-> [f n = 1 \/ f n = 0 |-> zero]]) zero : Nat;
 //   partial element          a branch of a system, checked under its face;
 //                            not a value of any type
 //   hcomp A (\k. S) a0       walls S (faces independent of k) on the floor
-//                            a0; S at k = i0 must agree with a0
+//                            a0; S at k = 0 must agree with a0
 //   equality                 checked in every clause of the assumed faces,
 //                            after fixing the variables to 0 or 1; no clauses
 //                            means every pair of terms is equal

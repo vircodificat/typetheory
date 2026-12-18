@@ -3,4 +3,4 @@ axiom Nat  : Type;
 axiom zero : Nat;
 axiom succ : Nat -> Nat;
 axiom f : Nat -> Nat;
-rule f (hcomp Nat (\i. [?phi |-> ?u i]) ?x) := u i1;
+rule f (hcomp Nat (\i. [?phi |-> ?u i]) ?x) := u 1;

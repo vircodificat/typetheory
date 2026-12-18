@@ -630,7 +630,7 @@ impl<'g> Kernel<'g> {
         if self.match_pat_struct(pat, val, binds, lam) {
             return true;
         }
-        // A closed constant pattern (e.g. `i0`, `Type`, or a global with a
+        // A closed constant pattern (e.g. `0`, `Type`, or a global with a
         // value) can also match by evaluating it and comparing.
         if !has_hole(pat) {
             let v = self.eval(&Env::default(), &holes_to_vars(pat));
@@ -668,11 +668,12 @@ impl<'g> Kernel<'g> {
                 }
                 match &**val {
                     V::Neutral { head, spine } => head == x && spine.is_empty(),
-                    V::Formula(f) if x == "i0" => f.is_zero(),
-                    V::Formula(f) if x == "i1" => f.is_one(),
                     _ => false,
                 }
             }
+
+            Term::Endpoint(b) => matches!(&**val, V::Formula(f)
+                if if *b { f.is_one() } else { f.is_zero() }),
 
             Term::Type => matches!(&**val, V::Type),
 
@@ -863,10 +864,10 @@ impl<'g> Kernel<'g> {
 
             V::Formula(f) => {
                 if f.is_zero() {
-                    return Term::Var("i0".to_string());
+                    return Term::Endpoint(false);
                 }
                 if f.is_one() {
-                    return Term::Var("i1".to_string());
+                    return Term::Endpoint(true);
                 }
                 let mut clauses_t = Vec::new();
                 for clause in &f.clauses {
@@ -1389,10 +1390,7 @@ impl<'g> Kernel<'g> {
                 "cannot infer the type of a system; check it against a known type".to_string(),
             )),
 
-            Term::Endpoint(b) => Ok((
-                Term::Var(if *b { "i1" } else { "i0" }.to_string()),
-                self.i_val(),
-            )),
+            Term::Endpoint(_) => Ok((t.clone(), self.i_val())),
 
             Term::FaceAnd(..) | Term::FaceOr(..) => Err(self.fail(
                 c,
@@ -1502,8 +1500,8 @@ impl<'g> Kernel<'g> {
 
     fn check_face(&self, c: &Ctx, f: &Term) -> Result<Term, String> {
         match f {
-            Term::Var(x) if x == "true" => Ok(Term::Var("i1".to_string())),
-            Term::Var(x) if x == "false" => Ok(Term::Var("i0".to_string())),
+            Term::Var(x) if x == "true" => Ok(Term::Endpoint(true)),
+            Term::Var(x) if x == "false" => Ok(Term::Endpoint(false)),
             Term::FaceAnd(a, b) => {
                 Ok(app_terms("min", &[self.check_face(c, a)?, self.check_face(c, b)?]))
             }
@@ -1572,7 +1570,7 @@ impl<'g> Kernel<'g> {
                 Some(acc) => app_terms("max", &[acc, f_e.clone()]),
             });
         }
-        let phi_t = phi_t.unwrap_or_else(|| Term::Var("i0".to_string()));
+        let phi_t = phi_t.unwrap_or_else(|| Term::Endpoint(false));
         Ok((u, branches, phi_t, Rc::new(V::Formula(total))))
     }
 
@@ -1676,8 +1674,8 @@ impl<'g> Kernel<'g> {
                     annot: None,
                     body: Box::new(Term::Sys(moved)),
                 };
-                let lid_ty = Term::App(Box::new(l_e.clone()), Box::new(Term::Var("i1".to_string())));
-                let base = app_terms("transp", &[l_e, Term::Var("i0".to_string()), a0_e]);
+                let lid_ty = Term::App(Box::new(l_e.clone()), Box::new(Term::Endpoint(true)));
+                let base = app_terms("transp", &[l_e, Term::Endpoint(false), a0_e]);
                 let ty = self.apply(lv, Rc::new(V::Formula(Formula::one())));
                 Ok((app_terms("hcomp", &[lid_ty, phi_t, comp_system, base]), ty))
             }
@@ -1723,8 +1721,8 @@ impl<'g> Kernel<'g> {
                     let c2 = c.bind_value(binder, u.clone(), self.i_val(), r);
                     let body_e = self.check(&c2, body, &ty_body)?;
                     let endpoints = [
-                        (Formula::zero(), Rc::clone(left), "i0"),
-                        (Formula::one(), Rc::clone(right), "i1"),
+                        (Formula::zero(), Rc::clone(left), "0"),
+                        (Formula::one(), Rc::clone(right), "1"),
                     ];
                     for (e, endp, name) in endpoints {
                         let v = self.eval(
@@ -1990,6 +1988,17 @@ impl<'g> Kernel<'g> {
                     ));
                 }
                 Ok((Term::Type, c.clone()))
+            }
+
+            Term::Endpoint(b) => {
+                if !self.conv(&self.i_val(), ty) {
+                    return Err(format!(
+                        "pattern constant `{}` has type `I`, but `{}` was expected",
+                        if *b { "1" } else { "0" },
+                        self.disp(ty)
+                    ));
+                }
+                Ok((Term::Endpoint(*b), c.clone()))
             }
 
             Term::Ascribe(t, _) => self.check_pattern(c, t, ty, lam),
@@ -2397,7 +2406,7 @@ impl<'g> Kernel<'g> {
             _ => return Err("not a pattern: `hcomp` needs a system `\\i. [...]`".to_string()),
         };
         let (face, system) = match bs.as_slice() {
-            [] => (Term::Var("i0".to_string()), Term::Hole(self.fresh("_system"))),
+            [] => (Term::Endpoint(false), Term::Hole(self.fresh("_system"))),
             [(f @ Term::Hole(_), b)] => (
                 f.clone(),
                 Term::Lambda { binder: binder.clone(), annot: None, body: Box::new(b.clone()) },
@@ -3095,8 +3104,8 @@ mod tests {
              axiom b : A; \
              axiom refl : forall A : Type. forall a : A. a = a; \
              axiom p : a = b; \
-             check refl A a : p i0 = a; \
-             check refl A b : p i1 = b;",
+             check refl A a : p 0 = a; \
+             check refl A b : p 1 = b;",
         );
     }
 
@@ -3214,8 +3223,8 @@ mod tests {
         };
         let i = rigid("i");
         let env = Env::default().extend("i", i);
-        assert_eq!(k.nf(&k.eval(&env, &parse("[i0 |-> succ zero, i1 |-> zero]"))), "zero");
-        assert_eq!(k.nf(&k.eval(&env, &parse("[i0 |-> succ zero, i |-> zero]"))), "zero");
+        assert_eq!(k.nf(&k.eval(&env, &parse("[0 |-> succ zero, 1 |-> zero]"))), "zero");
+        assert_eq!(k.nf(&k.eval(&env, &parse("[0 |-> succ zero, i |-> zero]"))), "zero");
         assert_eq!(k.nf(&k.eval(&env, &parse("[i |-> [neg i |-> zero, i |-> p i]]"))), "p i");
         assert_eq!(k.nf(&k.eval(&env, &parse("[]"))), "[]");
     }
@@ -3264,7 +3273,7 @@ mod tests {
         kernel(&src);
         let e = fails(&format!(
             "{NAT} axiom f : Nat -> Nat; \
-             rule f (hcomp Nat (\\i. [?phi |-> ?u i]) ?x) := u i1;"
+             rule f (hcomp Nat (\\i. [?phi |-> ?u i]) ?x) := u 1;"
         ));
         assert!(e.contains("is only defined on the face"), "{e}");
         let e = fails(&format!(
