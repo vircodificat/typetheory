@@ -1,4 +1,4 @@
-.DEFAULT_GOAL := run
+.DEFAULT_GOAL := test
 
 run:
 	cargo run -- example.tt

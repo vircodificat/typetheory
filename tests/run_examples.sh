@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# example.tt and examples/stage_*.tt must pass (and match `// =>` eval
-# expectations); examples/*_fail_*.tt must fail with a kernel error
-# containing the text after `// expect: ` on their first line.
+# example.tt, examples/stage_*.tt and examples/tutorial_*.tt must pass
+# (and match `// =>` eval expectations); examples/*_fail_*.tt must fail with
+# a kernel error containing the text after `// expect: ` on their first line.
 set -u
 cd "$(dirname "$0")/.."
 cargo build --quiet || exit 1
@@ -9,7 +9,7 @@ TT=target/debug/tt
 bad=0
 report() { echo "FAIL $1: $2"; bad=1; }
 
-for f in example.tt examples/stage_[0-9]*.tt; do
+for f in example.tt examples/stage_[0-9]*.tt examples/tutorial_*.tt; do
   case "$f" in *_fail_*) continue ;; esac
   out=$("$TT" "$f" 2>&1) || { report "$f" "exited non-zero"; echo "$out" | tail -5; continue; }
   # One entry per `eval` line: the text after `// => `, or empty.

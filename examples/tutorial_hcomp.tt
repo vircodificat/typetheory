@@ -1,0 +1,520 @@
+////////////////////////////////////////////////////////////////////////////////
+// Tutorial: homogeneous composition (hcomp)
+////////////////////////////////////////////////////////////////////////////////
+//
+// This file teaches hcomp, the operation that composes paths. It also covers
+// its two relatives:
+//
+//   * hfill: the whole box that hcomp fills in, not just the lid;
+//   * comp: hcomp along a line of types.
+//
+// It assumes you have read examples/tutorial_faces.tt. You need faces and
+// systems to write down the walls of a box, and you need equality under a
+// face to understand why hcomp typechecks.
+//
+// The notation follows the cubical type theory papers (Cohen, Coquand,
+// Huber and Mortberg 2016; Coquand, Huber and Mortberg 2018).
+//
+// Run the file with
+//
+//   cargo run -- examples/tutorial_hcomp.tt
+//
+// Every uncommented line typechecks. Some examples are ill-typed on purpose,
+// to show what goes wrong. Those are commented out, and the error the
+// checker reports for each is shown right below it.
+
+// ---- Prelude ----------------------------------------------------------------
+
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+
+let one : Nat := succ zero;
+let two : Nat := succ one;
+
+let refl : forall A : Type. forall a : A. a = a :=
+    \A. \a. \i. a;
+
+rule transp (\i. Nat) ?phi ?x := x;
+rule hcomp Nat (\i. []) ?x := x;
+
+// A path in Nat that does not compute.
+
+axiom p_n : zero = one;
+
+// A type with four points and three paths between them. Nothing is known
+// about A, so nothing computes in it unless the kernel's own rules say so.
+//
+//     a ---p---> b ---q---> c ---r---> d
+
+axiom A : Type;
+axiom a : A;
+axiom b : A;
+axiom c : A;
+axiom d : A;
+axiom p : a = b;
+axiom q : b = c;
+axiom r : c = d;
+
+////////////////////////////////////////////////////////////////////////////////
+// 1. The open box
+////////////////////////////////////////////////////////////////////////////////
+//
+// A path is a line. Two paths p : a = b and q : b = c meet at b, but nothing
+// in the theory glues them into one path a = c. hcomp is what does the
+// gluing. It works by filling in an OPEN BOX:
+//
+//                  a  . . . . . . . .  c        <- the LID (k = 1)
+//                  ^                   ^
+//                  |                   |
+//        a, const  |                   |  q k   <- the WALLS
+//                  |                   |
+//                  a  ---------------> b
+//                          p i                  <- the FLOOR (k = 0)
+//
+// Read the picture like this:
+//
+//   * i runs left to right. The FLOOR is a line in i: here, the path p.
+//   * k runs bottom to top. It is the HEIGHT, the variable hcomp binds.
+//   * The WALLS stand on part of the floor and rise with k. Here they stand
+//     on the boundary of i, i = 0 \/ i = 1. The left wall is constantly a;
+//     the right wall is q, going up from b to c.
+//   * The LID is the top of the box, at height k = 1. It runs from the top
+//     of the left wall, a, to the top of the right wall, c. That is the path
+//     a = c we wanted.
+//
+// hcomp takes the floor and the walls, and returns the lid:
+//
+//     hcomp A (\k. [phi |-> u]) a0
+//
+//   A            the type everything lives in
+//   \k. ...      binds the height k
+//   [phi |-> u]  the walls: a system on the face phi, varying with k
+//   a0           the floor
+//
+// The result has type A. In the picture, the floor and the lid depend on i,
+// so we abstract over i to get a path:
+
+let pq : a = c := \i. hcomp A (\k. [i = 0 |-> a, i = 1 |-> q k]) (p i);
+
+// "Homogeneous" means the type A does not change with the height k. Section
+// 10 shows comp, which drops that restriction.
+
+////////////////////////////////////////////////////////////////////////////////
+// 2. When an hcomp is well typed
+////////////////////////////////////////////////////////////////////////////////
+//
+// Write the system out as [phi1 |-> u1, ..., phin |-> un], and let phi be
+// phi1 \/ ... \/ phin. Then
+//
+//     hcomp A (\k. [phi1 |-> u1, ..., phin |-> un]) a0
+//
+// is checked as follows.
+//
+//   1. A must be a type, in the universe Type.
+//   2. The system must be well typed: each ui is checked against A with
+//      the face phii assumed and with k : I in scope, and ui and uj must
+//      agree on phii /\ phij. So, for each k, the system is a partial
+//      element of A on phi.
+//   3. The faces phii must not mention k. The ui may mention k, and usually
+//      do: in `pq` the branch on `i = 1` is `q k`.
+//   4. a0 must be a term of A that agrees with the system at k = 0 on phi.
+//      That is, assuming phi, a0 must equal the system with k = 0.
+//
+// And two things that are NOT required:
+//
+//   * phi does not have to cover the context. The system only gives a
+//     partial element. That is the whole point.
+//   * The lid is not given. hcomp computes it.
+//
+// Rule 1. The interval is not a type in Type, and you cannot compose in it:
+//
+//   check (\i : I. hcomp I (\k. [true |-> i]) i) : I -> I;
+//   -- type mismatch: expected `Type`, but `I` has type `IUniv`
+//
+// Rule 2. The walls live in A:
+//
+//   check hcomp A (\k. [true |-> zero]) a : A;
+//   -- type mismatch: expected `A`, but `zero` has type `Nat`
+//
+// Rule 2 also says that walls are a system, with all the rules of section 4
+// of the faces tutorial. In particular, walls must agree where they meet:
+//
+//   check (\i : I. hcomp A (\k. [i = 0 |-> a, i = 0 |-> p k]) a) : I -> A;
+//   -- system branches disagree on `i = 0`: `a` vs `p k`
+//
+// Rule 3. The walls stand on the same part of the floor at every height. A
+// face that moves with k is rejected:
+//
+//   check hcomp A (\k. [k = 1 |-> a]) a : A;
+//   -- system face `k = 1` must not depend on `k`
+//
+// Rule 4. The walls must stand ON the floor. In `pq`, at k = 0 the left wall
+// is `a` and the floor there is `p 0`, which is `a`; the right wall is
+// `q 0`, which is `b`, and the floor there is `p 1`, which is `b`. Both match.
+// The check is an equation under the face `i = 0 \/ i = 1`, decided exactly
+// as in section 5 of the faces tutorial.
+//
+// If the right wall runs backwards, it starts at c, not b:
+//
+//   let bad : I -> A := \i. hcomp A (\k. [i = 0 |-> a, i = 1 |-> q (neg k)]) (p i);
+//   -- `hcomp` base does not match the system on `i = 1 \/ i = 0`
+//
+// ("base" is another word for the floor.)
+//
+// Finally, the system must be written out, as a lambda whose body is a
+// system. You cannot pass hcomp an arbitrary function:
+//
+//   axiom walls : I -> A;
+//   check hcomp A walls a : A;
+//   -- `hcomp` must be applied to a type, a system `\i. [...]`, and a base
+
+////////////////////////////////////////////////////////////////////////////////
+// 3. Composing paths
+////////////////////////////////////////////////////////////////////////////////
+//
+// The box of section 1 works for any two paths that meet. Abstracting over
+// the endpoints and the paths gives path composition:
+
+let trans : forall x : A. forall y : A. forall z : A. x = y -> y = z -> x = z :=
+    \x. \y. \z. \u. \v. \i. hcomp A (\k. [i = 0 |-> x, i = 1 |-> v k]) (u i);
+
+// The type says the result runs from x to z. The checker verifies this the
+// way it verifies any path: it puts i = 0 and i = 1 into the body and
+// computes. Section 4 explains why that computation succeeds.
+
+eval trans a b c p q 0; // => a
+eval trans a b c p q 1; // => c
+
+// Paths can be composed in any arrangement, as long as the walls stand on
+// the floor. Here is the inverse of p, without using `neg`. The floor is
+// constantly a. The left wall climbs p, the right wall stays at a. The lid
+// runs from b, the top of p, to a:
+//
+//                  b  . . . . . . . .  a
+//                  ^                   ^
+//             p k  |                   |  a, const
+//                  |                   |
+//                  a  ---------------> a
+//                          a, const
+
+let inv : b = a := \i. hcomp A (\k. [i = 0 |-> p k, i = 1 |-> a]) a;
+
+eval inv 0; // => b
+eval inv 1; // => a
+panic;
+
+// A single hcomp can compose three paths. Use q as the floor, and hang p
+// backwards on the left so that its top is a:
+//
+//                  a  . . . . . . . .  d
+//                  ^                   ^
+//         p (neg k)|                   |  r k
+//                  |                   |
+//                  b  ---------------> c
+//                           q i
+
+let pqr : a = d := \i. hcomp A (\k. [i = 0 |-> p (neg k), i = 1 |-> r k]) (q i);
+
+eval pqr 0; // => a
+eval pqr 1; // => d
+
+////////////////////////////////////////////////////////////////////////////////
+// 4. How hcomp computes: the walls cover everything
+////////////////////////////////////////////////////////////////////////////////
+//
+// hcomp has one rule that works at every type: if the walls stand on the
+// whole floor, the lid is the top of the walls. That is, if the face of the
+// system is `true`, then
+//
+//     hcomp A (\k. [true |-> u]) a0   computes to   u at k = 1.
+
+eval hcomp A (\k. [true |-> q k]) b; // => c
+
+// The floor is ignored, but it is still checked: it must be `q 0`, which is
+// `b`.
+//
+// This rule is why `trans` has the right endpoints. Putting i = 0 into
+//
+//     hcomp A (\k. [i = 0 |-> x, i = 1 |-> v k]) (u i)
+//
+// turns the faces into `0 = 0`, which is `true`, and `0 = 1`, which is
+// `false`. The `false` branch disappears, the system becomes `[true |-> x]`,
+// and the lid is x. Putting in i = 1 gives `[true |-> v k]`, and the lid is
+// `v 1`, which is z.
+//
+// In between, nothing more happens. A is an axiom, so the kernel knows no
+// way to compose in it, and `pq i` stays an hcomp:
+
+eval pq; // => \ i . hcomp A (\ k . [ i = 0 |-> a, i = 1 |-> q k ]) (p i)
+
+// That is fine. A stuck hcomp is a perfectly good term: here, it is the
+// composite path. All we need to know about it is where it starts and ends,
+// and that is what the type `a = c` records.
+//
+// Walls on only one side leave the other end stuck. Without a left wall, at
+// i = 0 the system is `[]`, and an hcomp with no walls in A does not
+// compute:
+
+let half : I -> A := \i. hcomp A (\k. [i = 1 |-> q k]) (p i);
+
+eval half 1; // => c
+eval half 0; // => hcomp A (\ k . []) a
+
+// So `half` is a path from `hcomp A (\k. []) a` to c, not from a to c. To get
+// a path with known endpoints, put walls on both ends.
+
+////////////////////////////////////////////////////////////////////////////////
+// 5. How hcomp computes: by the type
+////////////////////////////////////////////////////////////////////////////////
+//
+// When the walls do not cover everything, what hcomp does depends on A. The
+// kernel knows what to do for the type formers it has built in.
+//
+// FUNCTIONS. A box of functions is a function of boxes: compose pointwise.
+//
+//     hcomp (forall x : B. C x) (\k. S) f   computes to
+//     \x. hcomp (C x) (\k. S applied to x) (f x)
+//
+// For example, with walls on the boundary of i:
+
+axiom f  : Nat -> Nat;
+axiom g  : Nat -> Nat;
+axiom fg : f = g;
+
+let fsq : I -> Nat -> Nat := \i. hcomp (Nat -> Nat) (\k. [i = 0 |-> f, i = 1 |-> fg k]) f;
+
+eval fsq 0; // => f
+eval fsq 1; // => g
+eval (\i : I. fsq i zero : I -> Nat); // => \ i . hcomp Nat (\ i' . [ i = 0 |-> f zero, i = 1 |-> fg i' zero ]) (f zero)
+
+// (When the checker prints a term, it may rename bound variables; `i'` is
+// the height.) With full walls, the result computes all the way:
+
+eval hcomp (Nat -> Nat) (\k. [true |-> succ]) succ two; // => succ (succ (succ zero))
+
+// PAIRS. A box of pairs is a pair of boxes. The first components are
+// composed on their own:
+
+let pair_sq : I -> exists n : Nat. Nat :=
+    \i. hcomp (exists n : Nat. Nat) (\k. [i = 0 |-> [zero, two], i = 1 |-> [p_n k, two]]) [zero, two];
+
+eval pair_sq 1; // => [ succ zero, succ (succ zero) ]
+eval (\i : I. first Nat (\n. Nat) (pair_sq i) : I -> Nat); // => \ i . hcomp Nat (\ j . [ i = 0 |-> zero, i = 1 |-> p_n j ]) zero
+
+// For dependent pairs `exists x : B. C x`, the second component's type
+// moves along with the first component, so the second components are
+// composed with comp (section 10) instead.
+//
+// PATHS. A box of paths x = y is a path of boxes. Each point j of the path
+// is composed in A, with two extra walls that keep the endpoints fixed at
+// x and y:
+//
+//     hcomp (x = y) (\k. [phi |-> u k]) w   computes to
+//     \j. hcomp A (\k. [phi |-> u k j, j = 0 |-> x, j = 1 |-> y]) (w j)
+
+eval hcomp (a = a) (\k. []) (refl A a); // => \ j . hcomp A (\ i . [ j = 0 |-> a, j = 1 |-> a ]) a
+
+// Notice that the result is NOT the floor `refl A a`, even though there are
+// no walls. An hcomp with no walls does not, in general, return the floor.
+//
+// THE UNIVERSE. An hcomp in Type does not compute. (It needs Glue types,
+// which this kernel does not have yet.)
+
+eval hcomp Type (\k. []) Nat; // => hcomp Type (\ k . []) Nat
+
+////////////////////////////////////////////////////////////////////////////////
+// 6. How hcomp computes: your own types
+////////////////////////////////////////////////////////////////////////////////
+//
+// For a type you introduce with `axiom`, such as Nat, the kernel knows
+// nothing. You teach it with rules.
+//
+// The prelude has the rule
+//
+//     rule hcomp Nat (\i. []) ?x := x;
+//
+// It says: in Nat, a box with no walls has the floor as its lid. This is
+// right for a type like Nat, whose only points are its constructors and
+// which has no paths built in. It would be wrong for a type with paths
+// built in, like a circle, which is why the kernel does not assume it.
+
+eval hcomp Nat (\k. []) two; // => succ (succ zero)
+
+// Without that rule, the same term would be stuck, like the hcomp in A of
+// section 4.
+//
+// A rule can also say what a FUNCTION does to an hcomp. Here is a box in
+// Nat built from the path p_n of the prelude:
+
+let box : I -> Nat := \i. hcomp Nat (\k. [i = 0 |-> zero, i = 1 |-> p_n (neg k)]) (p_n i);
+
+eval box 0; // => zero
+eval box 1; // => zero
+
+// A function defined by rules on the constructors would get stuck on
+// `box i`, which is not a constructor. A third rule tells it to go inside
+// the box, applying itself to the floor and to the walls:
+
+axiom double : Nat -> Nat;
+rule double zero      := zero;
+rule double (succ ?n) := succ (succ (double n));
+rule double (hcomp Nat (\i. [?phi |-> ?u i]) ?x) :=
+    hcomp Nat (\i. [phi |-> double (u i)]) (double x);
+
+eval (\i : I. double (box i) : I -> Nat); // => \ i . hcomp Nat (\ i' . [ i = 1 \/ i = 0 |-> double [ i = 0 |-> zero, i = 1 |-> p_n (neg i') ] ]) (double (p_n i))
+
+// The result is again an hcomp: its floor is `double (p_n i)`, and its
+// walls are `double` applied to the old walls. (The two old walls are
+// printed as one, on their combined face `i = 1 \/ i = 0`, with `double`
+// applied to the whole system.)
+//
+// In such a pattern, ?phi matches the face of all the walls together, and
+// ?u i matches the walls at height i. The walls only exist on the face
+// phi, so ?u may only be used under that face, inside a system on phi. Using
+// it anywhere else is rejected:
+//
+//   axiom bad : Nat -> Nat;
+//   rule bad (hcomp Nat (\i. [?phi |-> ?u i]) ?x) := u 1;
+//   -- in rule `bad`: `u` is only defined on the face `?phi = 1`, which
+//   --   does not hold here
+//
+// A pattern may have at most one wall branch. Use ?phi for the whole face:
+//
+//   rule bad (hcomp Nat (\i. [?phi |-> ?u i, ?psi |-> ?v i]) ?x) := x;
+//   -- in rule `bad`: not a pattern: a system pattern has at most one branch
+
+////////////////////////////////////////////////////////////////////////////////
+// 7. hfill: the whole box
+////////////////////////////////////////////////////////////////////////////////
+//
+// hcomp returns the lid and forgets the rest of the box. Often you need the
+// box itself: a square whose bottom is the floor, whose sides are the walls,
+// and whose top is the lid. That square is
+//
+//     hfill A (\k. S) a0 j
+//
+// where j is the height you want. It takes the same arguments as hcomp,
+// plus j, and is checked by the same rules. At j = 0 it is the floor, and
+// at j = 1 it is the lid:
+
+let sq : I -> I -> A := \i. \j. hfill A (\k. [i = 0 |-> a, i = 1 |-> q k]) (p i) j;
+
+check (\i : I. sq i 0) : a = b;   // the floor, p
+check (\i : I. sq i 1) : a = c;   // the lid, trans a b c p q
+
+eval sq 0; // => \ j . a
+eval sq 1; // => \ j . q j
+
+// Put differently: `\j. sq i j` is a path from `p i` up to `pq i`, and at
+// i = 0 and i = 1 that path is the wall.
+//
+// hfill is not a new primitive. It is an hcomp of a bigger box, with an
+// extra wall at height j = 0 that holds the floor:
+//
+//     hfill A (\k. [phi |-> u k]) a0 j
+//       = hcomp A (\k. [phi |-> u (min j k), j = 0 |-> a0]) a0
+//
+// The `j = 0` wall makes the result the floor at j = 0, and `min j k`
+// stops the walls at height j.
+//
+// The square is exactly what you need to prove things about composites.
+// For instance, composing with a constant path gives back the same path, up
+// to a path. The square below has the floor p and the lid
+// `trans x y y u (refl A y)`, and constant walls, so it is a path between
+// the two:
+
+let trans_refl : forall x : A. forall y : A. forall u : x = y.
+                 u = trans x y y u (refl A y) :=
+    \x. \y. \u. \j. \i. hfill A (\k. [i = 0 |-> x, i = 1 |-> y]) (u i) j;
+
+// Note the order of the binders: the outer j picks the height, and for each
+// height `\i. ...` is a path from x to y.
+
+////////////////////////////////////////////////////////////////////////////////
+// 8. Lids are not floors
+////////////////////////////////////////////////////////////////////////////////
+//
+// The rules of section 4 only fire when a face is literally `true` after
+// computing. The checker never guesses that a stuck hcomp equals something
+// else. So, for example, `trans a b b p (refl A b)` is NOT equal to p:
+//
+//   check refl (a = b) p : p = trans a b b p (refl A b);
+//   -- type mismatch: expected
+//   --   `p = (\ i . hcomp A (\ k . [ i = 0 |-> a, i = 1 |-> b ]) (p i))`,
+//   --   but `refl (a = b) p` has type `p = p`
+//
+// They are only connected by a path: `trans_refl a b p` from section 7. This
+// is typical of cubical type theory. Equations about composites hold up to
+// a path, and you build that path with hfill.
+
+////////////////////////////////////////////////////////////////////////////////
+// 9. Boxes in more dimensions
+////////////////////////////////////////////////////////////////////////////////
+//
+// Nothing limits the floor to a line. With two variables i and j, the floor
+// is a square, the walls stand on part of its boundary, and the box is a
+// cube. The walls are a system like any other, so they must agree where they
+// meet (section 4 of the faces tutorial).
+//
+// Here is the box over the square (i, j) with floor `p (min i j)` and
+// walls on the sides i = 0 and j = 0, where the floor is a:
+
+let corner : I -> I -> A :=
+    \i. \j. hcomp A (\k. [i = 0 |-> a, j = 0 |-> a]) (p (min i j));
+
+// At the corner i = 0, j = 0 both walls are a, so they agree. On i = 0 and
+// on j = 0 the floor is `p 0`, which is a, so the walls stand on the floor.
+
+eval corner 0 1; // => a
+eval corner 1 0; // => a
+
+////////////////////////////////////////////////////////////////////////////////
+// 10. comp: composing along a line of types
+////////////////////////////////////////////////////////////////////////////////
+//
+// hcomp keeps the type A fixed as the height k goes up. comp lets the type
+// change. It takes a LINE of types instead of a type:
+//
+//     comp (\k. B) (\k. S) b0
+//
+//   \k. B       a type for each height k
+//   \k. S       walls; at height k they are in B
+//   b0          the floor, in B at k = 0
+//
+// The result, the lid, is in B at k = 1. comp is checked by the same rules
+// as hcomp, with "A" replaced by "B at height k".
+//
+// Like hfill, comp is not a primitive. It moves the floor and the walls up
+// to the top type with transp, and then composes there with hcomp:
+//
+//     comp (\k. B) (\k. [phi |-> u k]) b0
+//       = hcomp (B at 1) (\k. [phi |-> transp (\j. B at max k j) k (u k)])
+//                        (transp (\k. B) 0 b0)
+//
+// With a constant line, comp is just hcomp:
+
+eval comp (\k. Nat) (\k. [true |-> p_n k]) zero; // => succ zero
+
+////////////////////////////////////////////////////////////////////////////////
+// Summary
+////////////////////////////////////////////////////////////////////////////////
+//
+//   hcomp A (\k. [phi |-> u k]) a0
+//                    the lid of the open box with floor a0 and walls u k on
+//                    phi; has type A
+//     checked:       A : Type; each wall in A under its face; faces do not
+//                    mention k; walls at k = 0 equal a0 on phi; walls need
+//                    not cover
+//     computes:      to u 1 when phi is true; otherwise by the type A:
+//                    pointwise at functions, componentwise at pairs,
+//                    pointwise with endpoint walls at paths, stuck at Type,
+//                    and by user rules at axiomatized types
+//   hfill A (\k. S) a0 j
+//                    the box at height j: the floor at j = 0, the lid at
+//                    j = 1, the walls on phi
+//   comp (\k. B) (\k. S) b0
+//                    hcomp along a line of types; the lid has type B at 1
+//
+//   trans            \i. hcomp A (\k. [i = 0 |-> x, i = 1 |-> v k]) (u i)
+//   equations        about composites hold up to a path, built with hfill

@@ -124,7 +124,7 @@ eval ([false |-> two, true |-> zero] : Nat); // => zero
 // With nothing known about i, we might be anywhere on the line, so the face
 // `i = 1` does not cover:
 //
-   check (\i : I. [i = 1 |-> zero]) : I -> Nat;
+//   check (\i : I. [i = 1 |-> zero]) : I -> Nat;
 //   -- system faces `i = 1` do not cover the context
 //
 // "i = 0 or i = 1" fails at i = 1/2. The boundary is not the whole line:
