@@ -1,6 +1,7 @@
 mod ast;
 mod builtins;
 mod check;
+mod glue;
 mod interval;
 mod kan;
 mod lexer;

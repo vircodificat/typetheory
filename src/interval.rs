@@ -95,6 +95,16 @@ impl Formula {
         Formula::normalize(clauses)
     }
 
+    pub fn forall_atom(&self, key: &str) -> Formula {
+        Formula::normalize(
+            self.clauses
+                .iter()
+                .filter(|cl| cl.iter().all(|l| l.key != key))
+                .cloned()
+                .collect(),
+        )
+    }
+
     pub fn satisfiable_clauses(&self) -> Vec<Clause> {
         self.clauses
             .iter()
@@ -298,6 +308,17 @@ mod tests {
         let mut empty: HashMap<String, bool> = HashMap::new();
         assert_eq!(sig(&excluded.assign(&empty)), "a | ~a");
         assert!(Formula::zero().assign(&yes).is_zero());
+    }
+
+    #[test]
+    fn forall_atom_drops_clauses_mentioning_the_atom() {
+        let i = || f(vec![vec![lit("i", false)]]);
+        let j = || f(vec![vec![lit("j", false)]]);
+        let k = || f(vec![vec![lit("k", false)]]);
+        assert!(i().neg().max(&i()).forall_atom("i").is_zero());
+        assert_eq!(sig(&j().max(&i().min(&k())).forall_atom("i")), "j");
+        assert!(Formula::one().forall_atom("i").is_one());
+        assert!(Formula::zero().forall_atom("i").is_zero());
     }
 
     #[test]

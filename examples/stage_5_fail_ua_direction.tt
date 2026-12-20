@@ -1,0 +1,34 @@
+// expect: type mismatch
+let fiber : forall A : Type. forall B : Type. (A -> B) -> B -> Type :=
+    \A. \B. \f. \y. exists x : A. f x = y;
+
+let isContr : Type -> Type :=
+    \C. exists c : C. forall z : C. c = z;
+
+let isEquiv : forall A : Type. forall B : Type. (A -> B) -> Type :=
+    \A. \B. \f. forall y : B. isContr (fiber A B f y);
+
+let Equiv : Type -> Type -> Type :=
+    \A. \B. exists f : A -> B. isEquiv A B f;
+
+let equivFun : forall A : Type. forall B : Type. Equiv A B -> A -> B :=
+    \A. \B. \e. first (A -> B) (\f. isEquiv A B f) e;
+
+let equivProof : forall A : Type. forall B : Type. forall e : Equiv A B.
+                 forall y : B. isContr (fiber A B (equivFun A B e) y) :=
+    \A. \B. \e. second (A -> B) (\f. isEquiv A B f) e;
+
+let idIsEquiv : forall A : Type. isEquiv A A (\x. x) :=
+    \A. \y.
+      [ [y, \i. y],
+        \z. \i. [ second A (\x. x = y) z (neg i),
+                  \j. second A (\x. x = y) z (max (neg i) j) ] ];
+
+let idEquiv : forall A : Type. Equiv A A :=
+    \A. [\x. x, idIsEquiv A];
+axiom Nat  : Type;
+axiom Bool : Type;
+axiom e    : Equiv Nat Bool;
+let ua : forall A : Type. forall B : Type. Equiv A B -> A = B :=
+    \A. \B. \e. \i. Glue B [i = 0 |-> [A, e], i = 1 |-> [B, idEquiv B]];
+check ua Nat Bool e : Bool = Nat;

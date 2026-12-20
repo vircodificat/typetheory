@@ -317,10 +317,20 @@ eval hcomp (a = a) (\k. []) (refl A a); // => \ j . hcomp A (\ i . [ j = 0 |-> a
 // Notice that the result is NOT the floor `refl A a`, even though there are
 // no walls. An hcomp with no walls does not, in general, return the floor.
 //
-// THE UNIVERSE. An hcomp in Type does not compute. (It needs Glue types,
-// which this kernel does not have yet.)
+// THE UNIVERSE. A box of types is a Glue type. The floor is the base, and
+// the walls are glued on with the equivalence that transports along them
+// (backwards, from the lid down to the floor):
+//
+//     hcomp Type (\k. [phi |-> U k]) A0   computes to
+//     Glue A0 [phi |-> [U 1, e]]
+//
+// where e is the equivalence given by transport backward along U, which the
+// kernel builds itself.
+//
+// With no walls, nothing is glued on, and the Glue type does not reduce.
+// examples/tutorial_univalence.tt explains Glue types.
 
-eval hcomp Type (\k. []) Nat; // => hcomp Type (\ k . []) Nat
+eval hcomp Type (\k. []) Nat; // => Glue Nat []
 
 ////////////////////////////////////////////////////////////////////////////////
 // 6. How hcomp computes: your own types
@@ -507,8 +517,8 @@ eval comp (\k. Nat) (\k. [true |-> p_n k]) zero; // => succ zero
 //                    not cover
 //     computes:      to u 1 when phi is true; otherwise by the type A:
 //                    pointwise at functions, componentwise at pairs,
-//                    pointwise with endpoint walls at paths, stuck at Type,
-//                    and by user rules at axiomatized types
+//                    pointwise with endpoint walls at paths, to a Glue
+//                    type at Type, and by user rules at axiomatized types
 //   hfill A (\k. S) a0 j
 //                    the box at height j: the floor at j = 0, the lid at
 //                    j = 1, the walls on phi

@@ -1,0 +1,157 @@
+////////////////////////////////////////////////////////////////////////////////
+// Stage 5: Glue types and univalence
+////////////////////////////////////////////////////////////////////////////////
+
+// ---- Prelude (copied between stage files) ----------------------------------
+
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+rule transp (\i. Nat) ?phi ?x := x;
+rule hcomp Nat (\i. []) ?x := x;
+
+axiom Bool  : Type;
+axiom true  : Bool;
+axiom false : Bool;
+axiom case_bool : forall X : Type. X -> X -> Bool -> X;
+rule case_bool ?X ?t ?f true  := t;
+rule case_bool ?X ?t ?f false := f;
+axiom Bool_ind : forall P : Bool -> Type. P true -> P false -> forall b : Bool. P b;
+rule Bool_ind ?P ?t ?f true  := t;
+rule Bool_ind ?P ?t ?f false := f;
+rule transp (\i. Bool) ?phi ?x := x;
+rule hcomp Bool (\i. []) ?x := x;
+
+let not : Bool -> Bool := \b. case_bool Bool false true b;
+
+let refl : forall A : Type. forall a : A. a = a := \A. \a. \i. a;
+let transport : forall A : Type. forall B : Type. A = B -> A -> B :=
+    \A. \B. \p. \a. transp (\i. p i) 0 a;
+let trans : forall A : Type. forall x : A. forall y : A. forall z : A.
+            x = y -> y = z -> x = z :=
+    \A. \x. \y. \z. \p. \q. \j.
+        hcomp A (\i. [j = 0 |-> x, j = 1 |-> q i]) (p j);
+
+// ---- Equivalences ----------------------------------------------------------------
+//
+// Equivalences are library code. Glue accepts any `[T, e]` whose `e` unfolds to
+// a function with contractible fibers, which is what `Equiv` below is.
+
+let fiber : forall A : Type. forall B : Type. (A -> B) -> B -> Type :=
+    \A. \B. \f. \y. exists x : A. f x = y;
+
+let isContr : Type -> Type :=
+    \C. exists c : C. forall z : C. c = z;
+
+let isEquiv : forall A : Type. forall B : Type. (A -> B) -> Type :=
+    \A. \B. \f. forall y : B. isContr (fiber A B f y);
+
+let Equiv : Type -> Type -> Type :=
+    \A. \B. exists f : A -> B. isEquiv A B f;
+
+let equivFun : forall A : Type. forall B : Type. Equiv A B -> A -> B :=
+    \A. \B. \e. first (A -> B) (\f. isEquiv A B f) e;
+
+let equivProof : forall A : Type. forall B : Type. forall e : Equiv A B.
+                 forall y : B. isContr (fiber A B (equivFun A B e) y) :=
+    \A. \B. \e. second (A -> B) (\f. isEquiv A B f) e;
+
+let idIsEquiv : forall A : Type. isEquiv A A (\x. x) :=
+    \A. \y.
+      [ [y, \i. y],
+        \z. \i. [ second A (\x. x = y) z (neg i),
+                  \j. second A (\x. x = y) z (max (neg i) j) ] ];
+
+let idEquiv : forall A : Type. Equiv A A :=
+    \A. [\x. x, idIsEquiv A];
+
+// Transport along any line is an equivalence: transport idIsEquiv along
+// the line of "transport from A 0 to A i" functions.
+let isEquivTransport : forall A : I -> Type. isEquiv (A 0) (A 1) (transp A 0) :=
+    \A. transp (\i. isEquiv (A 0) (A i) (transp (\j. A (min i j)) (neg i))) 0
+               (idIsEquiv (A 0));
+
+let lineToEquiv : forall A : I -> Type. Equiv (A 0) (A 1) :=
+    \A. [transp A 0, isEquivTransport A];
+
+check idEquiv Bool : Equiv Bool Bool;
+check (\b : Bool. refl Bool b) : forall b : Bool. equivFun Bool Bool (idEquiv Bool) b = b;
+check lineToEquiv (\i. Nat) : Equiv Nat Nat;
+
+// ---- Glue, glue, unglue -----------------------------------------------------------
+
+let G : I -> Type := \i. Glue Bool [i = 1 |-> [Bool, idEquiv Bool]];
+
+// On the full face, Glue is the partial type itself.
+check refl Type Bool : G 1 = Bool;
+check refl Type Bool : Glue Bool [true |-> [Bool, idEquiv Bool]] = Bool;
+
+// unglue (glue t a) = a.
+check (\i : I. \b : Bool. refl Bool b)
+    : forall i : I. forall b : Bool. unglue (glue [i = 1 |-> b] b : G i) = b;
+
+// Glue eta.
+check (\i : I. \g : G i. refl (G i) g)
+    : forall i : I. forall g : G i. g = (glue [i = 1 |-> g] (unglue g) : G i);
+
+// ---- Univalence: ua -----------------------------------------------------------------
+
+let ua : forall A : Type. forall B : Type. Equiv A B -> A = B :=
+    \A. \B. \e. \i. Glue B [i = 0 |-> [A, e], i = 1 |-> [B, idEquiv B]];
+
+// ---- An equivalence from an isomorphism (port of Cubical.Foundations.Isomorphism)
+
+let isoToIsEquiv :
+    forall A : Type. forall B : Type. forall f : A -> B. forall g : B -> A.
+    (forall b : B. f (g b) = b) ->
+    (forall a : A. g (f a) = a) ->
+    isEquiv A B f :=
+  \A. \B. \f. \g. \s. \t. \y.
+  let fill0 : forall x0 : A. f x0 = y -> I -> I -> A :=
+      \x0. \p0. \i. \k.
+        hfill A (\m. [i = 1 |-> t x0 m, i = 0 |-> g y]) (g (p0 (neg i))) k in
+  let fill2 : forall x0 : A. f x0 = y -> forall x1 : A. f x1 = y -> I -> I -> A :=
+      \x0. \p0. \x1. \p1. \i. \k.
+        hfill A (\m. [i = 1 |-> fill0 x1 p1 m 1, i = 0 |-> fill0 x0 p0 m 1]) (g y) k in
+  let sq : forall x0 : A. f x0 = y -> forall x1 : A. f x1 = y -> I -> I -> A :=
+      \x0. \p0. \x1. \p1. \i. \j.
+        hcomp A (\k. [i = 1 |-> fill0 x1 p1 j (neg k),
+                      i = 0 |-> fill0 x0 p0 j (neg k),
+                      j = 1 |-> t (fill2 x0 p0 x1 p1 i 1) (neg k),
+                      j = 0 |-> g y])
+          (fill2 x0 p0 x1 p1 i j) in
+  let sq1 : forall x0 : A. f x0 = y -> forall x1 : A. f x1 = y -> I -> I -> B :=
+      \x0. \p0. \x1. \p1. \i. \j.
+        hcomp B (\k. [i = 1 |-> s (p1 (neg j)) k,
+                      i = 0 |-> s (p0 (neg j)) k,
+                      j = 1 |-> s (f (fill2 x0 p0 x1 p1 i 1)) k,
+                      j = 0 |-> s y k])
+          (f (sq x0 p0 x1 p1 i j)) in
+  let lemIso : forall x0 : A. forall p0 : f x0 = y. forall x1 : A. forall p1 : f x1 = y.
+               PathP (\i. fiber A B f y) [x0, p0] [x1, p1] :=
+      \x0. \p0. \x1. \p1. \i. [fill2 x0 p0 x1 p1 i 1, \j. sq1 x0 p0 x1 p1 i (neg j)] in
+  [ [g y, s y],
+    \z. lemIso (g y) (s y) (first A (\x. f x = y) z) (second A (\x. f x = y) z) ];
+
+let notnot : forall b : Bool. not (not b) = b :=
+    Bool_ind (\b. not (not b) = b) (refl Bool true) (refl Bool false);
+
+let notEquiv : Equiv Bool Bool := [not, isoToIsEquiv Bool Bool not not notnot notnot];
+let notPath  : Bool = Bool := ua Bool Bool notEquiv;
+
+// ---- ua computes ---------------------------------------------------------------------
+
+check refl Type Bool : notPath 0 = Bool;
+check refl Type Bool : notPath 1 = Bool;
+
+eval transport Bool Bool notPath true;  // => false
+eval transport Bool Bool notPath false; // => true
+
+// uaβ holds definitionally here, since transport at Bool is the identity by rule.
+check (\b : Bool. refl Bool (not b))
+    : forall b : Bool. transport Bool Bool notPath b = not b;
+
+// ---- hcomp at Type: composing type paths ------------------------------------------
+
+let notnotPath : Bool = Bool := trans Type Bool Bool Bool notPath notPath;
+eval transport Bool Bool notnotPath true; // => true

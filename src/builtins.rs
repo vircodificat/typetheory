@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use crate::check::{Ctx, Env, Global, Globals, Kernel, V};
+use crate::glue;
 use crate::kan;
 use crate::interval::Formula;
 
@@ -69,16 +70,48 @@ pub static BUILTINS: &[Builtin] = &[
     },
 ];
 
+pub static GLUE_BUILTINS: &[Builtin] = &[
+    Builtin {
+        name: "Glue",
+        ty: "forall A : Type. forall phi : I. (exists T : Type. exists f : T -> A. forall y : A. exists c : (exists x : T. f x = y). forall z : (exists x : T. f x = y). c = z) -> Type",
+        arity: 3,
+        reduce: Some(glue::b_glue_type),
+        side: None,
+    },
+    Builtin {
+        name: "glue",
+        ty: "forall A : Type. forall phi : I. forall Te : (exists T : Type. exists f : T -> A. forall y : A. exists c : (exists x : T. f x = y). forall z : (exists x : T. f x = y). c = z). \
+             first Type (\\T. exists f : T -> A. forall y : A. exists c : (exists x : T. f x = y). forall z : (exists x : T. f x = y). c = z) Te -> A -> Glue A phi Te",
+        arity: 5,
+        reduce: Some(glue::b_glue),
+        side: None,
+    },
+    Builtin {
+        name: "unglue",
+        ty: "forall A : Type. forall phi : I. forall Te : (exists T : Type. exists f : T -> A. forall y : A. exists c : (exists x : T. f x = y). forall z : (exists x : T. f x = y). c = z). \
+             Glue A phi Te -> A",
+        arity: 4,
+        reduce: Some(glue::b_unglue),
+        side: None,
+    },
+];
+
 pub fn install() -> Globals {
     let mut g = Globals::default();
-    for b in BUILTINS {
+    install_table(&mut g, BUILTINS, false);
+    install_table(&mut g, GLUE_BUILTINS, true);
+    g
+}
+
+fn install_table(g: &mut Globals, table: &'static [Builtin], raw: bool) {
+    for b in table {
         let ty = if b.name == "IUniv" || b.name == "SSet" {
             Rc::new(V::SSet)
         } else {
             let term = crate::tt::TermParser::new()
                 .parse(crate::lexer::Lexer::new(b.ty))
                 .unwrap_or_else(|e| panic!("builtin `{}` type does not parse: {e}", b.name));
-            let k = Kernel::new(&g);
+            let k = if raw { Kernel::new_raw(g) } else { Kernel::new(g) };
             let (term, _) = k
                 .infer_type(&Ctx::new(), &term)
                 .unwrap_or_else(|e| panic!("builtin `{}` type error: {e}", b.name));
@@ -93,7 +126,6 @@ pub fn install() -> Globals {
         })
         .unwrap_or_else(|e| panic!("{e}"));
     }
-    g
 }
 
 fn ival(k: &Kernel, v: &Rc<V>) -> Option<Formula> {
@@ -137,16 +169,26 @@ fn b_pathp(_k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
     }))
 }
 
-fn b_first(_k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
+fn b_first(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
     match &*args[2] {
         V::Pair(x, _) => Some(x.clone()),
+        V::Sys(bs) => Some(k.sys(
+            bs.iter()
+                .map(|(f, w)| (f.clone(), kan::first_v(k, &args[0], &args[1], w)))
+                .collect(),
+        )),
         _ => None,
     }
 }
 
-fn b_second(_k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
+fn b_second(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
     match &*args[2] {
         V::Pair(_, y) => Some(y.clone()),
+        V::Sys(bs) => Some(k.sys(
+            bs.iter()
+                .map(|(f, w)| (f.clone(), kan::second_v(k, &args[0], &args[1], w)))
+                .collect(),
+        )),
         _ => None,
     }
 }

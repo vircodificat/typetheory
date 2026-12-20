@@ -229,6 +229,7 @@ pub struct Kernel<'g> {
     goals: RefCell<Vec<(String, Rc<V>)>>,
     /// From stage 3: disables side conditions inside rule RHSs.
     trusted: bool,
+    raw: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -242,7 +243,171 @@ type Scope = Vec<(String, String)>;
 
 impl<'g> Kernel<'g> {
     pub fn new(g: &'g Globals) -> Kernel<'g> {
-        Kernel { g, goals: RefCell::new(Vec::new()), trusted: false }
+        Kernel { g, goals: RefCell::new(Vec::new()), trusted: false, raw: false }
+    }
+
+    pub fn new_raw(g: &'g Globals) -> Kernel<'g> {
+        Kernel { g, goals: RefCell::new(Vec::new()), trusted: false, raw: true }
+    }
+
+    pub fn mentions(&self, v: &V, name: &str) -> bool {
+        occurs(name, &self.quote_roundtrip(v))
+    }
+
+    pub fn subst_rigid(&self, v: &Rc<V>, name: &str, x: &Rc<V>) -> Rc<V> {
+        self.subst_go(v, name, x, &mut HashMap::new())
+    }
+
+    fn subst_env(
+        &self,
+        env: &Env,
+        name: &str,
+        x: &Rc<V>,
+        body: &Term,
+        memo: &mut HashMap<*const V, Rc<V>>,
+    ) -> Option<Env> {
+        let mut changed = occurs(name, body);
+        let mut bindings: Vec<(String, Rc<V>)> = Vec::with_capacity(env.0.len() + 1);
+        for (n, w) in &env.0 {
+            let w2 = self.subst_go(w, name, x, memo);
+            changed |= !Rc::ptr_eq(w, &w2);
+            bindings.push((n.clone(), w2));
+        }
+        if !changed {
+            return None;
+        }
+        bindings.push((name.to_string(), x.clone()));
+        Some(Env(bindings))
+    }
+
+    fn subst_go(
+        &self,
+        v: &Rc<V>,
+        name: &str,
+        x: &Rc<V>,
+        memo: &mut HashMap<*const V, Rc<V>>,
+    ) -> Rc<V> {
+        let key = Rc::as_ptr(v);
+        if let Some(w) = memo.get(&key) {
+            return w.clone();
+        }
+        let same = |a: &Rc<V>, b: &Rc<V>| Rc::ptr_eq(a, b);
+        let out = match &**v {
+            V::Type | V::IUniv | V::SSet => v.clone(),
+            V::Pi { binder, dom, cod, env } | V::Sigma { binder, dom, cod, env } => {
+                let dom2 = self.subst_go(dom, name, x, memo);
+                let env2 = self.subst_env(env, name, x, cod, memo);
+                if same(dom, &dom2) && env2.is_none() {
+                    v.clone()
+                } else {
+                    let env2 = env2.unwrap_or_else(|| env.clone());
+                    if matches!(&**v, V::Pi { .. }) {
+                        Rc::new(V::Pi { binder: binder.clone(), dom: dom2, cod: cod.clone(), env: env2 })
+                    } else {
+                        Rc::new(V::Sigma { binder: binder.clone(), dom: dom2, cod: cod.clone(), env: env2 })
+                    }
+                }
+            }
+            V::Lam { binder, body, env } => match self.subst_env(env, name, x, body, memo) {
+                None => v.clone(),
+                Some(env2) => Rc::new(V::Lam { binder: binder.clone(), body: body.clone(), env: env2 }),
+            },
+            V::PathP { line, left, right } => {
+                let (l2, a2, b2) = (
+                    self.subst_go(line, name, x, memo),
+                    self.subst_go(left, name, x, memo),
+                    self.subst_go(right, name, x, memo),
+                );
+                if same(line, &l2) && same(left, &a2) && same(right, &b2) {
+                    v.clone()
+                } else {
+                    Rc::new(V::PathP { line: l2, left: a2, right: b2 })
+                }
+            }
+            V::Pair(a, b) => {
+                let (a2, b2) = (self.subst_go(a, name, x, memo), self.subst_go(b, name, x, memo));
+                if same(a, &a2) && same(b, &b2) {
+                    v.clone()
+                } else {
+                    Rc::new(V::Pair(a2, b2))
+                }
+            }
+            V::Sys(bs) => {
+                let bs2: Vec<(Rc<V>, Rc<V>)> = bs
+                    .iter()
+                    .map(|(f, w)| (self.subst_go(f, name, x, memo), self.subst_go(w, name, x, memo)))
+                    .collect();
+                if bs.iter().zip(&bs2).all(|((f, w), (f2, w2))| same(f, f2) && same(w, w2)) {
+                    v.clone()
+                } else {
+                    self.sys(bs2)
+                }
+            }
+            V::Formula(f) => {
+                let mut changed = false;
+                let mut acc = Formula::zero();
+                for cl in &f.clauses {
+                    let mut conj = Formula::one();
+                    for l in cl {
+                        let a = self.subst_go(&l.atom, name, x, memo);
+                        if same(&l.atom, &a) {
+                            conj = conj.min(&Formula { clauses: vec![vec![l.clone()]] });
+                            continue;
+                        }
+                        changed = true;
+                        let fa = self.face_formula(&a).unwrap_or_else(Formula::zero);
+                        conj = conj.min(&if l.neg { fa.neg() } else { fa });
+                    }
+                    acc = acc.max(&conj);
+                }
+                if changed {
+                    Rc::new(V::Formula(acc))
+                } else {
+                    v.clone()
+                }
+            }
+            V::Neutral { head, spine } => {
+                let mut changed = head == name;
+                let elims: Vec<Elim> = spine
+                    .iter()
+                    .map(|e| match e {
+                        Elim::App(a) => {
+                            let a2 = self.subst_go(a, name, x, memo);
+                            changed |= !same(a, &a2);
+                            Elim::App(a2)
+                        }
+                        Elim::PApp { arg, left, right } => {
+                            let (g2, l2, r2) = (
+                                self.subst_go(arg, name, x, memo),
+                                self.subst_go(left, name, x, memo),
+                                self.subst_go(right, name, x, memo),
+                            );
+                            changed |= !(same(arg, &g2) && same(left, &l2) && same(right, &r2));
+                            Elim::PApp { arg: g2, left: l2, right: r2 }
+                        }
+                    })
+                    .collect();
+                if !changed {
+                    v.clone()
+                } else {
+                    let mut w = if head == name {
+                        x.clone()
+                    } else {
+                        Rc::new(V::Neutral { head: head.clone(), spine: Vec::new() })
+                    };
+                    for e in &elims {
+                        w = self.apply_elim(w, e);
+                    }
+                    w
+                }
+            }
+        };
+        memo.insert(key, out.clone());
+        out
+    }
+
+    fn is_form(&self, c: &Ctx, forms: &[&str], x: &str) -> bool {
+        !self.raw && forms.contains(&x) && !c.locals.iter().any(|l| l.surface == *x)
     }
 
     pub fn take_goals(&self) -> Vec<(String, Rc<V>)> {
@@ -470,7 +635,13 @@ impl<'g> Kernel<'g> {
 
     pub fn apply(&self, f: Rc<V>, a: Rc<V>) -> Rc<V> {
         match &*f {
-            V::Lam { binder, body, env } => self.eval(&env.extend(binder, a), body),
+            V::Lam { binder, body, env } => match &**body {
+                Term::Var(x) if x == crate::kan::ABS => match env.lookup(x) {
+                    Some(b) => self.subst_rigid(&b, binder, &a),
+                    None => self.eval(&env.extend(binder, a), body),
+                },
+                _ => self.eval(&env.extend(binder, a), body),
+            },
 
             V::Sys(bs) => self.sys(
                 bs.iter().map(|(p, v)| (p.clone(), self.apply(v.clone(), a.clone()))).collect(),
@@ -631,9 +802,45 @@ impl<'g> Kernel<'g> {
         // value) can also match by evaluating it and comparing.
         if !has_hole(pat) {
             let v = self.eval(&Env::default(), &holes_to_vars(pat));
+            if self.apart(&v, val) {
+                return false;
+            }
             return self.conv(&v, val);
         }
         false
+    }
+
+    fn rigid_head(&self, v: &V) -> Option<String> {
+        match v {
+            V::Type => Some("Type".to_string()),
+            V::IUniv => Some("IUniv".to_string()),
+            V::SSet => Some("SSet".to_string()),
+            V::Pi { .. } => Some("#Pi".to_string()),
+            V::Sigma { .. } => Some("#Sigma".to_string()),
+            V::PathP { .. } => Some("#PathP".to_string()),
+            V::Sys(_) => Some("#system".to_string()),
+            V::Neutral { head, spine } => {
+                if head == "glue" || head.starts_with('?') {
+                    return None;
+                }
+                match self.g.get(head).and_then(|g| g.builtin) {
+                    Some(b) if spine.len() < b.arity => None,
+                    _ => Some(head.clone()),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn apart(&self, a: &Rc<V>, b: &Rc<V>) -> bool {
+        if let (V::Lam { binder, .. }, V::Lam { .. }) = (&**a, &**b) {
+            let r = self.rigid_value(&self.fresh(binder));
+            return self.apart(&self.apply(a.clone(), r.clone()), &self.apply(b.clone(), r));
+        }
+        match (self.rigid_head(a), self.rigid_head(b)) {
+            (Some(x), Some(y)) => x != y && x != "#system" && y != "#system" || (x == "#system") != (y == "#system"),
+            _ => false,
+        }
     }
 
     fn match_pat_struct(
@@ -954,6 +1161,37 @@ impl<'g> Kernel<'g> {
                 Term::Pair { fst: Box::new(at), fst_annot: None, snd: Box::new(bt) }
             }
 
+            V::Neutral { head, .. }
+                if display && crate::glue::display_arity(head).is_some_and(|n| {
+                    crate::glue::spine_args(v, head, n).is_some()
+                }) =>
+            {
+                let n = crate::glue::display_arity(head).unwrap();
+                let args = crate::glue::spine_args(v, head, n).unwrap();
+                let partial = |phi: &Rc<V>, x: &Rc<V>, scope: &mut Scope| match &**x {
+                    V::Sys(bs) => self.quote_sys(bs, scope, mode),
+                    _ if self.face_formula(phi).is_some_and(|f| f.is_zero()) => Term::Sys(Vec::new()),
+                    _ => Term::Sys(vec![(self.quote_face(phi, scope, mode), self.quote(x, scope, mode))]),
+                };
+                match head.as_str() {
+                    "Glue" => {
+                        let sys = partial(&args[1], &args[2], scope);
+                        app_terms("Glue", &[self.quote(&args[0], scope, mode), sys])
+                    }
+                    "glue" => {
+                        let sys = partial(&args[1], &args[3], scope);
+                        app_terms("glue", &[sys, self.quote(&args[4], scope, mode)])
+                    }
+                    _ => app_terms("unglue", &[self.quote(&args[3], scope, mode)]),
+                }
+            }
+
+            V::Neutral { head, .. }
+                if mode == Mode::Compare && head == "glue" && self.glue_eta(v, scope).is_some() =>
+            {
+                self.glue_eta(v, scope).unwrap()
+            }
+
             V::Neutral { head, spine }
                 if display
                     && head == "hcomp"
@@ -1048,6 +1286,17 @@ impl<'g> Kernel<'g> {
                 }
                 t
             }
+        }
+    }
+
+    fn glue_eta(&self, v: &V, scope: &mut Scope) -> Option<Term> {
+        let args = crate::glue::spine_args(v, "glue", 5)?;
+        let inner = crate::glue::spine_args(&args[4], "unglue", 4)?;
+        let x = self.quote(&inner[3], scope, Mode::Compare);
+        if self.quote(&args[3], scope, Mode::Compare) == x {
+            Some(x)
+        } else {
+            None
         }
     }
 
@@ -1237,8 +1486,10 @@ impl<'g> Kernel<'g> {
                         }
                     }
                     Ok((Term::Var(l.unique.clone()), l.ty.clone()))
-                } else if KAN_FORMS.contains(&x.as_str()) {
+                } else if !self.raw && KAN_FORMS.contains(&x.as_str()) {
                     Err(self.fail(c, kan_form_error(x)))
+                } else if !self.raw && GLUE_FORMS.contains(&x.as_str()) {
+                    Err(self.fail(c, glue_form_error(x)))
                 } else if let Some(g) = self.g.get(x) {
                     Ok((Term::Var(x.clone()), g.ty.clone()))
                 } else {
@@ -1254,9 +1505,10 @@ impl<'g> Kernel<'g> {
             Term::App(f, a) => {
                 let (head, args) = flatten_spine(t);
                 if let Term::Var(h) = head {
-                    if KAN_FORMS.contains(&h.as_str())
-                        && !c.locals.iter().any(|l| l.surface == *h)
-                    {
+                    if self.is_form(c, GLUE_FORMS, h) {
+                        return self.infer_glue_form(c, h, &args);
+                    }
+                    if self.is_form(c, KAN_FORMS, h) {
                         let n = kan_form_arity(h);
                         if args.len() < n {
                             return Err(self.fail(c, kan_form_error(h)));
@@ -1680,6 +1932,75 @@ impl<'g> Kernel<'g> {
         }
     }
 
+    fn infer_glue_form(&self, c: &Ctx, name: &str, args: &[&Term]) -> Result<(Term, Rc<V>), String> {
+        let rt = |v: &Rc<V>| self.quote(v, &mut Vec::new(), Mode::Roundtrip);
+        let (mut term, mut ty, used) = match name {
+            "Glue" => {
+                let bs = match args.get(1) {
+                    Some(Term::Sys(bs)) => bs,
+                    _ => return Err(self.fail(c, glue_form_error(name))),
+                };
+                let a_e = self.check(c, args[0], &Rc::new(V::Type))?;
+                let av = self.eval(&c.env, &a_e);
+                let sig = crate::glue::glue_sig(self, &av);
+                let (branches, _) = self.check_branches(c, bs, &sig)?;
+                let phi_t = branches
+                    .iter()
+                    .map(|(f, _)| f.clone())
+                    .reduce(|acc, f| app_terms("max", &[acc, f]))
+                    .unwrap_or(Term::Endpoint(false));
+                (app_terms("Glue", &[a_e, phi_t, Term::Sys(branches)]), Rc::new(V::Type), 2)
+            }
+            "unglue" => {
+                let Some(g) = args.first() else {
+                    return Err(self.fail(c, glue_form_error(name)));
+                };
+                let (g_e, gty) = self.infer(c, g)?;
+                let Some((a, phi, te)) = crate::glue::glue_args(&gty) else {
+                    return Err(self.fail(c, format!(
+                        "`unglue` expects an element of a `Glue` type, but `{}` has type `{}`",
+                        g,
+                        self.disp(&gty)
+                    )));
+                };
+                (app_terms("unglue", &[rt(&a), rt(&phi), rt(&te), g_e]), a, 1)
+            }
+            _ => return Err(self.fail(c, glue_form_error(name))),
+        };
+        for extra in &args[used..] {
+            (term, ty) = self.infer_app(c, term, ty, extra)?;
+        }
+        Ok((term, ty))
+    }
+
+    fn check_glue(&self, c: &Ctx, args: &[&Term], ty: &Rc<V>) -> Result<Term, String> {
+        let Some((a, phi, te)) = crate::glue::glue_args(ty) else {
+            return Err(self.fail(c, format!(
+                "`glue` must be checked against a `Glue` type, not `{}`",
+                self.disp(ty)
+            )));
+        };
+        let sys = match args {
+            [s @ Term::Sys(_), _] => *s,
+            _ => {
+                return Err(self.fail(
+                    c,
+                    "`glue` must be applied to a system `[phi |-> t, …]` and a base".to_string(),
+                ))
+            }
+        };
+        let t_ty = crate::glue::te_t(self, &a, &te);
+        let t_e = self.check(&c.assume(phi.clone()), sys, &t_ty)?;
+        let x_e = self.check(c, args[1], &a)?;
+        if !self.trusted {
+            let tv = self.eval(&c.env, &t_e);
+            let xv = self.eval(&c.env, &x_e);
+            crate::glue::side_glue(self, c, &a, &phi, &te, &tv, &xv).map_err(|e| self.fail(c, e))?;
+        }
+        let rt = |v: &Rc<V>| self.quote(v, &mut Vec::new(), Mode::Roundtrip);
+        Ok(app_terms("glue", &[rt(&a), rt(&phi), rt(&te), t_e, x_e]))
+    }
+
     pub fn check(&self, c: &Ctx, t: &Term, ty: &Rc<V>) -> Result<Term, String> {
         match t {
             Term::Lambda { binder, annot, body } => match &**ty {
@@ -1797,6 +2118,12 @@ impl<'g> Kernel<'g> {
                         self.disp(ty)
                     )))
                 }
+            }
+
+            Term::App(..)
+                if matches!(flatten_spine(t).0, Term::Var(h) if h == "glue" && self.is_form(c, GLUE_FORMS, h)) =>
+            {
+                self.check_glue(c, &flatten_spine(t).1, ty)
             }
 
             Term::Sys(bs) => {
@@ -2656,6 +2983,16 @@ pub fn elaborate(
 // ---------------------------------------------------------------- helpers
 
 const KAN_FORMS: &[&str] = &["hcomp", "hfill", "comp"];
+
+const GLUE_FORMS: &[&str] = &["Glue", "glue", "unglue"];
+
+fn glue_form_error(name: &str) -> String {
+    match name {
+        "Glue" => "`Glue` must be applied to a type and a system `[phi |-> [T, e], …]`".to_string(),
+        "glue" => "cannot infer the type of `glue`; check it against a `Glue` type".to_string(),
+        _ => "`unglue` must be applied to an element of a `Glue` type".to_string(),
+    }
+}
 
 fn kan_form_arity(name: &str) -> usize {
     if name == "hfill" { 4 } else { 3 }

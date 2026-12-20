@@ -1,0 +1,423 @@
+////////////////////////////////////////////////////////////////////////////////
+// Tutorial: univalence
+////////////////////////////////////////////////////////////////////////////////
+//
+// This file explains univalence, and the type former that makes it compute:
+// Glue.
+//
+// It assumes you know MLTT, and that you know paths, transp and hcomp from
+// examples/tutorial_faces.tt and examples/tutorial_hcomp.tt. It assumes you
+// know what an equivalence is. It does not assume you know Glue.
+//
+// Run the file with
+//
+//   cargo run -- examples/tutorial_univalence.tt
+//
+// Every uncommented line typechecks. Ill-typed examples are commented out,
+// and the error the checker reports is shown below each one.
+
+// ---- Prelude: two types with two points -------------------------------------
+//
+// Bool and Two are the same type under different names. Both get the usual
+// rules saying that transp and hcomp do nothing on them.
+
+axiom Bool  : Type;
+axiom true  : Bool;
+axiom false : Bool;
+axiom case_bool : forall X : Type. X -> X -> Bool -> X;
+rule case_bool ?X ?t ?f true  := t;
+rule case_bool ?X ?t ?f false := f;
+axiom Bool_ind : forall P : Bool -> Type. P true -> P false -> forall b : Bool. P b;
+rule Bool_ind ?P ?t ?f true  := t;
+rule Bool_ind ?P ?t ?f false := f;
+rule transp (\i. Bool) ?phi ?x := x;
+rule hcomp Bool (\i. []) ?x := x;
+
+let not : Bool -> Bool := \b. case_bool Bool false true b;
+
+axiom Two : Type;
+axiom yes : Two;
+axiom no  : Two;
+axiom case_two : forall X : Type. X -> X -> Two -> X;
+rule case_two ?X ?y ?n yes := y;
+rule case_two ?X ?y ?n no  := n;
+axiom Two_ind : forall P : Two -> Type. P yes -> P no -> forall t : Two. P t;
+rule Two_ind ?P ?y ?n yes := y;
+rule Two_ind ?P ?y ?n no  := n;
+rule transp (\i. Two) ?phi ?x := x;
+rule hcomp Two (\i. []) ?x := x;
+
+let refl : forall A : Type. forall a : A. a = a := \A. \a. \i. a;
+let transport : forall A : Type. forall B : Type. A = B -> A -> B :=
+    \A. \B. \p. \a. transp (\i. p i) 0 a;
+let sym : forall A : Type. forall x : A. forall y : A. x = y -> y = x :=
+    \A. \x. \y. \p. \i. p (neg i);
+let trans : forall A : Type. forall x : A. forall y : A. forall z : A.
+            x = y -> y = z -> x = z :=
+    \A. \x. \y. \z. \p. \q. \j.
+        hcomp A (\i. [j = 0 |-> x, j = 1 |-> q i]) (p j);
+
+let toTwo : Bool -> Two := \b. case_bool Two yes no b;
+let ofTwo : Two -> Bool := \t. case_two Bool true false t;
+
+// ---- Prelude: equivalences ----------------------------------------------------
+//
+// Equivalences are ordinary library code: nothing here is built into the
+// kernel. An equivalence is a function whose fibers are contractible.
+
+let fiber : forall A : Type. forall B : Type. (A -> B) -> B -> Type :=
+    \A. \B. \f. \y. exists x : A. f x = y;
+
+let isContr : Type -> Type :=
+    \C. exists c : C. forall z : C. c = z;
+
+let isEquiv : forall A : Type. forall B : Type. (A -> B) -> Type :=
+    \A. \B. \f. forall y : B. isContr (fiber A B f y);
+
+let Equiv : Type -> Type -> Type :=
+    \A. \B. exists f : A -> B. isEquiv A B f;
+
+let equivFun : forall A : Type. forall B : Type. Equiv A B -> A -> B :=
+    \A. \B. \e. first (A -> B) (\f. isEquiv A B f) e;
+
+let equivProof : forall A : Type. forall B : Type. forall e : Equiv A B.
+                 forall y : B. isContr (fiber A B (equivFun A B e) y) :=
+    \A. \B. \e. second (A -> B) (\f. isEquiv A B f) e;
+
+let idIsEquiv : forall A : Type. isEquiv A A (\x. x) :=
+    \A. \y.
+      [ [y, \i. y],
+        \z. \i. [ second A (\x. x = y) z (neg i),
+                  \j. second A (\x. x = y) z (max (neg i) j) ] ];
+
+let idEquiv : forall A : Type. Equiv A A :=
+    \A. [\x. x, idIsEquiv A];
+
+// Transport along any line is an equivalence: transport idIsEquiv along
+// the line of "transport from A 0 to A i" functions.
+let isEquivTransport : forall A : I -> Type. isEquiv (A 0) (A 1) (transp A 0) :=
+    \A. transp (\i. isEquiv (A 0) (A i) (transp (\j. A (min i j)) (neg i))) 0
+               (idIsEquiv (A 0));
+
+let lineToEquiv : forall A : I -> Type. Equiv (A 0) (A 1) :=
+    \A. [transp A 0, isEquivTransport A];
+
+// isoToIsEquiv turns an isomorphism into an equivalence. It is a port of
+// Cubical.Foundations.Isomorphism. It is long, and you do not need to read
+// it; only its type matters below.
+
+let isoToIsEquiv :
+    forall A : Type. forall B : Type. forall f : A -> B. forall g : B -> A.
+    (forall b : B. f (g b) = b) ->
+    (forall a : A. g (f a) = a) ->
+    isEquiv A B f :=
+  \A. \B. \f. \g. \s. \t. \y.
+  let fill0 : forall x0 : A. f x0 = y -> I -> I -> A :=
+      \x0. \p0. \i. \k.
+        hfill A (\m. [i = 1 |-> t x0 m, i = 0 |-> g y]) (g (p0 (neg i))) k in
+  let fill2 : forall x0 : A. f x0 = y -> forall x1 : A. f x1 = y -> I -> I -> A :=
+      \x0. \p0. \x1. \p1. \i. \k.
+        hfill A (\m. [i = 1 |-> fill0 x1 p1 m 1, i = 0 |-> fill0 x0 p0 m 1]) (g y) k in
+  let sq : forall x0 : A. f x0 = y -> forall x1 : A. f x1 = y -> I -> I -> A :=
+      \x0. \p0. \x1. \p1. \i. \j.
+        hcomp A (\k. [i = 1 |-> fill0 x1 p1 j (neg k),
+                      i = 0 |-> fill0 x0 p0 j (neg k),
+                      j = 1 |-> t (fill2 x0 p0 x1 p1 i 1) (neg k),
+                      j = 0 |-> g y])
+          (fill2 x0 p0 x1 p1 i j) in
+  let sq1 : forall x0 : A. f x0 = y -> forall x1 : A. f x1 = y -> I -> I -> B :=
+      \x0. \p0. \x1. \p1. \i. \j.
+        hcomp B (\k. [i = 1 |-> s (p1 (neg j)) k,
+                      i = 0 |-> s (p0 (neg j)) k,
+                      j = 1 |-> s (f (fill2 x0 p0 x1 p1 i 1)) k,
+                      j = 0 |-> s y k])
+          (f (sq x0 p0 x1 p1 i j)) in
+  let lemIso : forall x0 : A. forall p0 : f x0 = y. forall x1 : A. forall p1 : f x1 = y.
+               PathP (\i. fiber A B f y) [x0, p0] [x1, p1] :=
+      \x0. \p0. \x1. \p1. \i. [fill2 x0 p0 x1 p1 i 1, \j. sq1 x0 p0 x1 p1 i (neg j)] in
+  [ [g y, s y],
+    \z. lemIso (g y) (s y) (first A (\x. f x = y) z) (second A (\x. f x = y) z) ];
+
+////////////////////////////////////////////////////////////////////////////////
+// 1. The question
+////////////////////////////////////////////////////////////////////////////////
+//
+// Type is a type, so it has paths. A path A = B is a line of types: a
+// function L : I -> Type with L 0 = A and L 1 = B, both definitionally.
+//
+// The only path we can write so far is the constant one:
+
+check refl Type Bool : Bool = Bool;
+
+// Transport along it does nothing:
+
+eval transport Bool Bool (refl Type Bool) true; // => true
+
+// But Bool is equivalent to itself in a second way, by `not`. Is there a
+// path Bool = Bool that transports true to false?
+//
+// MLTT cannot answer: it neither proves nor refutes that such a path exists.
+// And with Pi, Sigma, paths and Bool, we cannot write one. Every type former
+// we have gives the same kind of type at i = 0 as at i = 1, so no line built
+// from them can carry `not` from one end to the other.
+
+let notnot : forall b : Bool. not (not b) = b :=
+    Bool_ind (\b. not (not b) = b) (refl Bool true) (refl Bool false);
+
+let notEquiv : Equiv Bool Bool := [not, isoToIsEquiv Bool Bool not not notnot notnot];
+
+// Bool and Two are also equivalent, in both directions:
+
+let toOf : forall t : Two. toTwo (ofTwo t) = t :=
+    Two_ind (\t. toTwo (ofTwo t) = t) (refl Two yes) (refl Two no);
+let ofTo : forall b : Bool. ofTwo (toTwo b) = b :=
+    Bool_ind (\b. ofTwo (toTwo b) = b) (refl Bool true) (refl Bool false);
+
+let twoBool : Equiv Two Bool := [ofTwo, isoToIsEquiv Two Bool ofTwo toTwo ofTo toOf];
+
+////////////////////////////////////////////////////////////////////////////////
+// 2. What univalence asks for
+////////////////////////////////////////////////////////////////////////////////
+//
+// Univalence says: paths between types ARE equivalences. Concretely:
+//
+//   ua      : Equiv A B -> A = B       an equivalence gives a path
+//   uaβ     : transport (ua e) x = equivFun e x
+//                                      and transport along it is e
+//
+// Full univalence also says ua is itself an equivalence, inverse to turning a
+// path into an equivalence (section 9). This file builds ua and shows uaβ; it
+// does not prove ua is an equivalence.
+//
+// In Book HoTT, univalence is an axiom. uaβ holds only as a propositional
+// equality, and closed terms that use ua can get stuck. In cubical type
+// theory, ua is a definition, and transport along it computes.
+// The tool for this is one new type former, Glue.
+
+////////////////////////////////////////////////////////////////////////////////
+// 3. Glue: a type with a piece swapped out
+////////////////////////////////////////////////////////////////////////////////
+//
+// Glue is a primitive type former, like Pi or Sigma:
+//
+//     Glue A [phi |-> [T, e]]        where e : Equiv T A
+//
+// Read it as: the type A, except that on the face phi it is replaced by T.
+// The equivalence e is the seam: it says how T lines up with A.
+//
+// The one rule to remember: ON phi, THE GLUE TYPE IS T.
+
+check refl Type Two : Glue Bool [true |-> [Two, twoBool]] = Two;
+
+// Off phi, it is a new type built on A. The face can mention a variable:
+
+let G : I -> Type := \i. Glue Bool [i = 1 |-> [Bool, notEquiv]];
+
+check refl Type Bool : G 1 = Bool;
+
+// G 0 is not Bool. With the face false, nothing is swapped out, but the Glue
+// type does not reduce either:
+
+eval G 0; // => Glue Bool []
+
+//   check refl Type Bool : Glue Bool [] = Bool;
+//   -- type mismatch: expected `Glue Bool [] = Bool`,
+//   --   but `refl Type Bool` has type `Bool = Bool`
+//
+// The seam must be an equivalence INTO the base type A:
+//
+//   check Glue Bool [true |-> [Two, idEquiv Bool]] : Type;
+//   -- type mismatch: expected `exists f : Two -> Bool . ...`,
+//   --   but `idEquiv Bool` has type `exists f : Bool -> Bool . ...`
+
+////////////////////////////////////////////////////////////////////////////////
+// 4. Elements: glue and unglue
+////////////////////////////////////////////////////////////////////////////////
+//
+// An element of Glue A [phi |-> [T, e]] is a pair of
+//
+//   t : T     given only on phi
+//   a : A     given everywhere
+//
+// such that on phi, a is e's function applied to t. Off phi it is just an a;
+// on phi it is just a t, and a is fixed by it.
+//
+//     glue [phi |-> t] a      builds an element; on phi it is t
+//     unglue g                returns the a; on phi it is e's function on g
+
+let g : forall i : I. G i := \i. glue [i = 1 |-> true] false;
+
+// The seam is `not`, and not true = false, so the pair matches. At i = 1,
+// g is the T part:
+
+eval g 1; // => true
+
+// At i = 0, unglue gives the A part:
+
+eval unglue (g 0); // => false
+
+// A pair that does not match the seam is rejected:
+//
+//   let bad : forall i : I. G i := \i. glue [i = 1 |-> true] true;
+//   -- `glue` argument does not match the equivalence on `i = 1`
+//
+// Where the face holds, the Glue type has already reduced to T, so unglue
+// cannot be used there:
+//
+//   eval unglue (g 1);
+//   -- `unglue` expects an element of a `Glue` type, but `g 1` has type `Bool`
+
+////////////////////////////////////////////////////////////////////////////////
+// 5. ua is a line of Glue types
+////////////////////////////////////////////////////////////////////////////////
+//
+// Now the path. Use B as the base everywhere, and swap in A at the i = 0 end,
+// glued on by e. Also swap in B itself at the i = 1 end, glued on by the
+// identity: without that face, the i = 1 end would be `Glue B []`, which is
+// not B (section 3).
+
+let ua : forall A : Type. forall B : Type. Equiv A B -> A = B :=
+    \A. \B. \e. \i. Glue B [i = 0 |-> [A, e], i = 1 |-> [B, idEquiv B]];
+
+//                  i = 0                          i = 1
+//                    A  ~~~~~~~~~~ B ~~~~~~~~~~~  B
+//                       glued by e      glued by the identity
+//
+// Both ends hold definitionally, so `ua` typechecks.
+
+let notPath : Bool = Bool := ua Bool Bool notEquiv;
+
+check refl Type Bool : notPath 0 = Bool;
+check refl Type Bool : notPath 1 = Bool;
+
+// The two paths have the same endpoints but are different paths:
+//
+//   check refl (Bool = Bool) (refl Type Bool) : refl Type Bool = notPath;
+//   -- type mismatch: expected `(\ i . Bool) = (\ i . Glue Bool [ ... ])`, ...
+
+////////////////////////////////////////////////////////////////////////////////
+// 6. Transport along ua computes
+////////////////////////////////////////////////////////////////////////////////
+
+eval transport Bool Bool notPath true;  // => false
+eval transport Bool Bool notPath false; // => true
+
+// That is uaβ. Here it even holds definitionally:
+
+check (\b : Bool. refl Bool (not b))
+    : forall b : Bool. transport Bool Bool notPath b = not b;
+
+// How the kernel computes transport (ua e) x, in three steps:
+//
+//   1. At i = 0 the type is A, and x is the T part. Its base part is e x.
+//   2. Transport e x along the base B, which is constant.
+//   3. At i = 1 the type is B again, glued by the identity, so the answer
+//      is the B element whose image under the identity is the result of
+//      step 2. That is the result itself.
+//
+// For a type with no rules, step 2 is stuck:
+
+axiom C : Type;
+axiom D : Type;
+axiom f : Equiv C D;
+axiom c : C;
+
+eval transport C D (ua C D f) c;
+
+// The result is `hcomp D (\j. []) (hcomp D (\i. []) (transp (\i. D) 0 (e c)))`
+// (displayed with equivFun unfolded). That is e c, wrapped in an hcomp with
+// no walls and a transport along a constant line. Both are equal to e c up
+// to a path; they are equal definitionally only if D has the usual rules, as
+// Bool does. So in general, uaβ holds up to a path.
+//
+// ua also gives paths between DIFFERENT types:
+
+let boolTwo : Equiv Bool Two := [toTwo, isoToIsEquiv Bool Two toTwo ofTwo toOf ofTo];
+let BT : Bool = Two := ua Bool Two boolTwo;
+
+eval transport Bool Two BT true;  // => yes
+eval transport Bool Two BT false; // => no
+
+////////////////////////////////////////////////////////////////////////////////
+// 7. Why the seam must be an equivalence
+////////////////////////////////////////////////////////////////////////////////
+//
+// Step 3 above was easy, because the seam at i = 1 is the identity. In
+// general, transport through a Glue type ends with a base element a1 and
+// needs a T element above it: a point in the fiber of e over a1. It must
+// also agree with what is already fixed on other faces, for example the
+// input itself, where transp is required to do nothing.
+//
+// So the kernel has a PARTIAL point of the fiber and must extend it to a
+// whole point. That is exactly what contractibility provides: start an
+// hcomp at the center of the fiber, and use the contraction paths as walls.
+//
+//   * A mere function T -> A gives no point in the fiber.
+//   * A quasi-inverse gives a point, but no way to match it to points
+//     already fixed on other faces.
+//   * Contractible fibers give both.
+//
+// This is why Glue asks for contractible fibers, the definition of Equiv in
+// the prelude.
+
+////////////////////////////////////////////////////////////////////////////////
+// 8. Transporting structure
+////////////////////////////////////////////////////////////////////////////////
+//
+// A path between types transports anything built from them. Transport `not`
+// along the line of function types BT i -> BT i:
+
+let notTwo : Two -> Two := transport (Bool -> Bool) (Two -> Two) (\i. BT i -> BT i) not;
+
+eval notTwo yes; // => no
+eval notTwo no;  // => yes
+
+// Nobody wrote a negation on Two. Transport computed it: it moves the input
+// back to Bool, applies not, and moves the result forward to Two. Moving
+// back uses the fiber of boolTwo (section 7).
+//
+// This is the practical payoff of univalence: anything proved about Bool can
+// be transported to any type equivalent to it.
+
+////////////////////////////////////////////////////////////////////////////////
+// 9. Paths of types compose, and give equivalences back
+////////////////////////////////////////////////////////////////////////////////
+//
+// Paths in Type compose like any other paths, with sym and trans:
+
+eval transport Bool Bool (sym Type Bool Bool notPath) true;                 // => false
+eval transport Bool Bool (trans Type Bool Bool Bool notPath notPath) true;  // => true
+
+// trans uses hcomp at Type. The lid of a box of types is itself a Glue type:
+// the floor is the base, and the walls are glued on by the equivalence that
+// transports backward along them. The kernel builds that equivalence
+// itself.
+//
+// In the other direction, every path gives an equivalence, by transport:
+
+let pathToEquiv : forall A : Type. forall B : Type. A = B -> Equiv A B :=
+    \A. \B. \p. lineToEquiv (\i. p i);
+
+eval equivFun Bool Bool (pathToEquiv Bool Bool notPath) true; // => false
+eval equivFun Bool Two (pathToEquiv Bool Two BT) false;       // => no
+
+// So pathToEquiv undoes ua, at least on these inputs. Univalence proper is
+// the theorem that pathToEquiv is an equivalence. Proving it needs more
+// machinery and is not part of this file.
+
+////////////////////////////////////////////////////////////////////////////////
+// Summary
+////////////////////////////////////////////////////////////////////////////////
+//
+//   Glue A [phi |-> [T, e]]    the type A with T swapped in on phi,
+//                              e : Equiv T A; equal to T on phi; does not
+//                              reduce when phi is false
+//   glue [phi |-> t] a         an element; t on phi, needs e t = a on phi
+//   unglue g                   its A part; e g on phi
+//
+//   ua e = \i. Glue B [i = 0 |-> [A, e], i = 1 |-> [B, idEquiv B]]
+//                              a path A = B; transport along it is e,
+//                              up to a path in general
+//   why Equiv                  transport through Glue extends a partial
+//                              point of a fiber; contractibility does that
+//   pathToEquiv                the other direction, by transport

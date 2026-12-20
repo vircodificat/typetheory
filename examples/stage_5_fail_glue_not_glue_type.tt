@@ -1,0 +1,4 @@
+// expect: must be checked against a `Glue` type
+axiom Bool : Type;
+axiom true : Bool;
+check glue [true |-> true] true : Bool;

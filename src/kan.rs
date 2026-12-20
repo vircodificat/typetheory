@@ -14,23 +14,23 @@ use crate::interval::Formula;
 
 // ---------------------------------------------------------------- values
 
-fn neutral(head: &str) -> Rc<V> {
+pub(crate) fn neutral(head: &str) -> Rc<V> {
     Rc::new(V::Neutral { head: head.to_string(), spine: Vec::new() })
 }
 
-fn fzero() -> Rc<V> {
+pub(crate) fn fzero() -> Rc<V> {
     Rc::new(V::Formula(Formula::zero()))
 }
 
-fn fone() -> Rc<V> {
+pub(crate) fn fone() -> Rc<V> {
     Rc::new(V::Formula(Formula::one()))
 }
 
-fn is_one(v: &Rc<V>) -> bool {
+pub(crate) fn is_one(v: &Rc<V>) -> bool {
     matches!(&**v, V::Formula(f) if f.is_one())
 }
 
-fn ival(k: &Kernel, v: &Rc<V>) -> Formula {
+pub(crate) fn ival(k: &Kernel, v: &Rc<V>) -> Formula {
     match &**v {
         V::Formula(f) => f.clone(),
         V::Neutral { .. } => Formula::atom(k, v.clone()),
@@ -40,27 +40,27 @@ fn ival(k: &Kernel, v: &Rc<V>) -> Formula {
     }
 }
 
-fn fmax(k: &Kernel, a: &Rc<V>, b: &Rc<V>) -> Rc<V> {
+pub(crate) fn fmax(k: &Kernel, a: &Rc<V>, b: &Rc<V>) -> Rc<V> {
     Rc::new(V::Formula(ival(k, a).max(&ival(k, b))))
 }
 
-fn fmin(k: &Kernel, a: &Rc<V>, b: &Rc<V>) -> Rc<V> {
+pub(crate) fn fmin(k: &Kernel, a: &Rc<V>, b: &Rc<V>) -> Rc<V> {
     Rc::new(V::Formula(ival(k, a).min(&ival(k, b))))
 }
 
-fn fneg(k: &Kernel, a: &Rc<V>) -> Rc<V> {
+pub(crate) fn fneg(k: &Kernel, a: &Rc<V>) -> Rc<V> {
     Rc::new(V::Formula(ival(k, a).neg()))
 }
 
 /// A fresh rigid interval (or term) variable, used to inspect and rebuild
 /// values.
-struct Rigid {
-    name: String,
-    val: Rc<V>,
+pub(crate) struct Rigid {
+    pub(crate) name: String,
+    pub(crate) val: Rc<V>,
 }
 
 impl Rigid {
-    fn new(k: &Kernel, hint: &str) -> Rigid {
+    pub(crate) fn new(k: &Kernel, hint: &str) -> Rigid {
         let name = k.fresh(hint);
         Rigid { val: k.rigid_value(&name), name }
     }
@@ -68,36 +68,43 @@ impl Rigid {
 
 /// Quote `v` in Roundtrip mode and re-evaluate it with the rigid `r` bound
 /// to `j`. This turns the value `A r` into the value `A j`.
-fn rebind(k: &Kernel, r: &str, v: &Rc<V>, j: &Rc<V>) -> Rc<V> {
-    let t = k.quote_roundtrip(v);
-    let env = Env::default().extend(r, j.clone());
-    k.eval(&env, &t)
+pub(crate) fn rebind(k: &Kernel, r: &str, v: &Rc<V>, j: &Rc<V>) -> Rc<V> {
+    k.subst_rigid(v, r, j)
 }
 
 /// Abstract over a fresh rigid: apply `f` to it, quote the result in
 /// Roundtrip mode, and wrap it in a `Lam` binding the rigid's unique name.
 /// This works because the rigid has a unique name: every occurrence of it in
 /// the quoted body is re-bound when the lambda is applied.
-fn abs(k: &Kernel, hint: &str, f: impl Fn(&Rc<V>) -> Rc<V>) -> Rc<V> {
+pub(crate) fn abs(k: &Kernel, hint: &str, f: impl Fn(&Rc<V>) -> Rc<V>) -> Rc<V> {
     let name = k.fresh(hint);
     let r = k.rigid_value(&name);
     let body = f(&r);
-    let t = k.quote_roundtrip(&body);
-    Rc::new(V::Lam { binder: name, body: Rc::new(t), env: Env::default() })
+    Rc::new(V::Lam {
+        binder: name,
+        body: Rc::new(crate::ast::Term::Var(ABS.to_string())),
+        env: Env::default().extend(ABS, body),
+    })
 }
 
-fn sys_v(k: &Kernel, branches: Vec<(Rc<V>, Rc<V>)>) -> Rc<V> {
+pub(crate) const ABS: &str = "#abs";
+
+pub(crate) fn is_zero(k: &Kernel, v: &Rc<V>) -> bool {
+    ival(k, v).is_zero()
+}
+
+pub(crate) fn sys_v(k: &Kernel, branches: Vec<(Rc<V>, Rc<V>)>) -> Rc<V> {
     k.sys(branches)
 }
 
-fn sys_map(k: &Kernel, v: &Rc<V>, f: &dyn Fn(&Rc<V>) -> Rc<V>) -> Rc<V> {
+pub(crate) fn sys_map(k: &Kernel, v: &Rc<V>, f: &dyn Fn(&Rc<V>) -> Rc<V>) -> Rc<V> {
     match &**v {
         V::Sys(bs) => k.sys(bs.iter().map(|(p, w)| (p.clone(), sys_map(k, w, f))).collect()),
         _ => f(v),
     }
 }
 
-fn app_chain(k: &Kernel, head: &str, args: &[Rc<V>]) -> Rc<V> {
+pub(crate) fn app_chain(k: &Kernel, head: &str, args: &[Rc<V>]) -> Rc<V> {
     let mut v = neutral(head);
     for a in args {
         v = k.apply(v, a.clone());
@@ -105,19 +112,24 @@ fn app_chain(k: &Kernel, head: &str, args: &[Rc<V>]) -> Rc<V> {
     v
 }
 
-fn transp_v(k: &Kernel, line: &Rc<V>, phi: &Rc<V>, a: &Rc<V>) -> Rc<V> {
+pub(crate) fn transp_v(k: &Kernel, line: &Rc<V>, phi: &Rc<V>, a: &Rc<V>) -> Rc<V> {
     app_chain(k, "transp", &[line.clone(), phi.clone(), a.clone()])
 }
 
-fn hcomp_v(k: &Kernel, a: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>) -> Rc<V> {
+pub(crate) fn hcomp_v(k: &Kernel, a: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>) -> Rc<V> {
     app_chain(k, "hcomp", &[a.clone(), phi.clone(), u.clone(), u0.clone()])
 }
 
-fn hfill_v(k: &Kernel, a: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>, i: &Rc<V>) -> Rc<V> {
+pub(crate) fn hfill_v(k: &Kernel, a: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>, i: &Rc<V>) -> Rc<V> {
     // hfill A phi u u0 i =
     //   hcomp A (max phi (neg i)) (\j. [phi |-> u (min i j), neg i |-> u0]) u0
     let ni = fneg(k, i);
     let psi = fmax(k, phi, &ni);
+    if is_zero(k, phi) {
+        let u0c = u0.clone();
+        let system = abs(k, "j", move |_| sys_v(k, vec![(fneg(k, i), u0c.clone())]));
+        return hcomp_v(k, a, &psi, &system, u0);
+    }
     let system = {
         let u = u.clone();
         let u0 = u0.clone();
@@ -131,13 +143,15 @@ fn hfill_v(k: &Kernel, a: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>, i: &Rc<V>)
     hcomp_v(k, a, &psi, &system, u0)
 }
 
-fn comp_v(k: &Kernel, line: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>) -> Rc<V> {
+pub(crate) fn comp_v(k: &Kernel, line: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>) -> Rc<V> {
     // comp A phi u u0 =
     //   hcomp (A 1) phi
     //     (\i. [phi |-> transp (\j. A (max i j)) i (u i)])
     //     (transp A 0 u0)
     let a_i1 = k.apply(line.clone(), fone());
-    let system = {
+    let system = if is_zero(k, phi) {
+        abs(k, "i", |_| sys_v(k, Vec::new()))
+    } else {
         let u = u.clone();
         let line = line.clone();
         let phi = phi.clone();
@@ -156,23 +170,32 @@ fn comp_v(k: &Kernel, line: &Rc<V>, phi: &Rc<V>, u: &Rc<V>, u0: &Rc<V>) -> Rc<V>
     hcomp_v(k, &a_i1, phi, &system, &base)
 }
 
-fn first_v(k: &Kernel, a: &Rc<V>, p: &Rc<V>, x: &Rc<V>) -> Rc<V> {
+pub(crate) fn first_v(k: &Kernel, a: &Rc<V>, p: &Rc<V>, x: &Rc<V>) -> Rc<V> {
     app_chain(k, "first", &[a.clone(), p.clone(), x.clone()])
 }
 
-fn second_v(k: &Kernel, a: &Rc<V>, p: &Rc<V>, x: &Rc<V>) -> Rc<V> {
+pub(crate) fn second_v(k: &Kernel, a: &Rc<V>, p: &Rc<V>, x: &Rc<V>) -> Rc<V> {
     app_chain(k, "second", &[a.clone(), p.clone(), x.clone()])
 }
 
-fn papp_v(k: &Kernel, p: &Rc<V>, r: &Rc<V>, left: &Rc<V>, right: &Rc<V>) -> Rc<V> {
+pub(crate) fn papp_v(k: &Kernel, p: &Rc<V>, r: &Rc<V>, left: &Rc<V>, right: &Rc<V>) -> Rc<V> {
     k.apply_path_value(p.clone(), r.clone(), left.clone(), right.clone())
 }
 
-fn is_i(v: &Rc<V>) -> bool {
+pub(crate) fn is_i(v: &Rc<V>) -> bool {
     matches!(&**v, V::Neutral { head, spine } if head == "I" && spine.is_empty())
 }
 
 // ------------------------------------------------------------- reduction
+
+fn cod_at(k: &Kernel, rname: &str, lr: &Rc<V>, i: &Rc<V>, x: &Rc<V>) -> Rc<V> {
+    match &*rebind(k, rname, lr, i) {
+        V::Pi { binder, cod, env, .. } | V::Sigma { binder, cod, env, .. } => {
+            k.eval(&env.extend(binder, x.clone()), cod)
+        }
+        _ => unreachable!(),
+    }
+}
 
 pub fn b_transp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
     let line = &args[0];
@@ -188,128 +211,45 @@ pub fn b_transp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
         // `L i = forall x : A i. B i x` with A not the interval:
         //   v i  = transp (\j. A (max i (neg j))) (max phi i) x1
         //   transp L phi f = \x1. transp (\i. B i (v i)) phi (f (v 0))
-        V::Pi { binder, dom, cod, env } if !is_i(dom) => {
-            let dom = dom.clone();
-            let binder = binder.clone();
-            let cod = cod.clone();
-            let env = env.clone();
-            let rname = r.name.clone();
-            let phi = phi.clone();
-            let a0 = a0.clone();
-            Some(abs(k, "x", move |x1| {
+        V::Pi { dom, .. } if !is_i(dom) => {
+            let rname = &r.name;
+            Some(abs(k, "x", |x1| {
                 // v i = transp (\j. A (max i (neg j))) (max phi i) x1
-                let v = {
-                    let x1 = x1.clone();
-                    let dom = dom.clone();
-                    let rname = rname.clone();
-                    let phi = phi.clone();
-                    abs(k, "i", move |i| {
-                        let line = {
-                            let dom = dom.clone();
-                            let i = i.clone();
-                            let rname = rname.clone();
-                            abs(k, "j", move |j| {
-                                rebind(k, &rname, &dom, &fmax(k, &i, &fneg(k, j)))
-                            })
-                        };
-                        let face = fmax(k, &phi, &i);
-                        transp_v(k, &line, &face, &x1)
-                    })
-                };
-                let bline = {
-                    let v = v.clone();
-                    let binder = binder.clone();
-                    let cod = cod.clone();
-                    let env = env.clone();
-                    let rname = rname.clone();
-                    abs(k, "i", move |i| {
-                        let vi = k.apply(v.clone(), i.clone());
-                        k.eval(&env.extend(&binder, vi).extend(&rname, i.clone()), &cod)
-                    })
-                };
-                let vi0 = k.apply(v.clone(), fzero());
-                let fi0 = k.apply(a0.clone(), vi0);
-                transp_v(k, &bline, &phi, &fi0)
+                let v = abs(k, "i", |i| {
+                    let line = abs(k, "j", |j| rebind(k, rname, dom, &fmax(k, i, &fneg(k, j))));
+                    transp_v(k, &line, &fmax(k, phi, i), x1)
+                });
+                let bline = abs(k, "i", |i| cod_at(k, rname, &lr, i, &k.apply(v.clone(), i.clone())));
+                let fi0 = k.apply(a0.clone(), k.apply(v.clone(), fzero()));
+                transp_v(k, &bline, phi, &fi0)
             }))
         }
         // `L i = forall x : I. B i x`: the interval is constant, so no
         // domain coerce is needed:
         //   transp L phi f = \x. transp (\i. B i x) phi (f x)
-        V::Pi { binder, dom, cod, env } if is_i(dom) => {
-            let binder = binder.clone();
-            let cod = cod.clone();
-            let env = env.clone();
-            let rname = r.name.clone();
-            let phi = phi.clone();
-            let a0 = a0.clone();
-            Some(abs(k, "x", move |x| {
-                let bline = {
-                    let x = x.clone();
-                    let binder = binder.clone();
-                    let cod = cod.clone();
-                    let env = env.clone();
-                    let rname = rname.clone();
-                    abs(k, "i", move |i| {
-                        k.eval(&env.extend(&binder, x.clone()).extend(&rname, i.clone()), &cod)
-                    })
-                };
-                let fx = k.apply(a0.clone(), x.clone());
-                transp_v(k, &bline, &phi, &fx)
+        V::Pi { .. } => {
+            let rname = &r.name;
+            Some(abs(k, "x", |x| {
+                let bline = abs(k, "i", |i| cod_at(k, rname, &lr, i, x));
+                transp_v(k, &bline, phi, &k.apply(a0.clone(), x.clone()))
             }))
         }
         // `L i = exists x : A i. B i x`:
         //   u i = transp (\j. A (min i j)) (max phi (neg i)) (first (A 0) (B 0) p)
         //   transp L phi p = [u 1, transp (\i. B i (u i)) phi (second (A 0) (B 0) p)]
-        V::Sigma { binder, dom, cod, env } => {
-            let dom = dom.clone();
-            let binder = binder.clone();
-            let cod = cod.clone();
-            let env = env.clone();
-            let rname = r.name.clone();
-            let phi = phi.clone();
-            let a0 = a0.clone();
-            let a_i0 = rebind(k, &rname, &dom, &fzero());
-            let b_i0 = {
-                let binder = binder.clone();
-                let cod = cod.clone();
-                let env = env.clone();
-                abs(k, "x", move |x| {
-                    k.eval(&env.extend(&binder, x.clone()), &cod)
-                })
-            };
-            let p1 = first_v(k, &a_i0, &b_i0, &a0);
-            let p2 = second_v(k, &a_i0, &b_i0, &a0);
-            let u = {
-                let p1 = p1.clone();
-                let dom = dom.clone();
-                let rname = rname.clone();
-                let phi = phi.clone();
-                abs(k, "i", move |i| {
-                    let line = {
-                        let dom = dom.clone();
-                        let i = i.clone();
-                        let rname = rname.clone();
-                        abs(k, "j", move |j| {
-                            rebind(k, &rname, &dom, &fmin(k, &i, &j))
-                        })
-                    };
-                    let face = fmax(k, &phi, &fneg(k, &i));
-                    transp_v(k, &line, &face, &p1)
-                })
-            };
+        V::Sigma { dom, .. } => {
+            let rname = &r.name;
+            let a_i0 = rebind(k, rname, dom, &fzero());
+            let b_i0 = abs(k, "x", |x| cod_at(k, rname, &lr, &fzero(), x));
+            let p1 = first_v(k, &a_i0, &b_i0, a0);
+            let p2 = second_v(k, &a_i0, &b_i0, a0);
+            let u = abs(k, "i", |i| {
+                let line = abs(k, "j", |j| rebind(k, rname, dom, &fmin(k, i, j)));
+                transp_v(k, &line, &fmax(k, phi, &fneg(k, i)), &p1)
+            });
             let u_i1 = k.apply(u.clone(), fone());
-            let second = {
-                let u = u.clone();
-                let binder = binder.clone();
-                let cod = cod.clone();
-                let env = env.clone();
-                let rname = rname.clone();
-                abs(k, "i", move |i| {
-                    let vi = k.apply(u.clone(), i.clone());
-                    k.eval(&env.extend(&binder, vi).extend(&rname, i.clone()), &cod)
-                })
-            };
-            let second = transp_v(k, &second, &phi, &p2);
+            let bline = abs(k, "i", |i| cod_at(k, rname, &lr, i, &k.apply(u.clone(), i.clone())));
+            let second = transp_v(k, &bline, phi, &p2);
             Some(Rc::new(V::Pair(u_i1, second)))
         }
         // `L i = PathP (P i) (a i) (b i)`:
@@ -360,6 +300,24 @@ pub fn b_transp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
                 };
                 comp_v(k, &comp_line, &psi, &system, &base)
             }))
+        }
+        V::Neutral { .. } if crate::glue::glue_args(&lr).is_some() => {
+            let (ga, gphi, gte) = crate::glue::glue_args(&lr).unwrap();
+            Some(crate::glue::transp_glue(k, &r, &ga, &gphi, &gte, phi, a0))
+        }
+        V::Sys(bs) if bs.iter().all(|(f, _)| !k.mentions(f, &r.name)) => {
+            let branches = bs
+                .iter()
+                .map(|(f, b)| {
+                    let line = {
+                        let b = b.clone();
+                        let rname = r.name.clone();
+                        abs(k, "i", move |i| rebind(k, &rname, &b, i))
+                    };
+                    (f.clone(), transp_v(k, &line, phi, a0))
+                })
+                .collect();
+            Some(sys_v(k, branches))
         }
         // `transp L phi A = A` at `Type`.
         V::Type => Some(a0.clone()),
@@ -476,8 +434,18 @@ pub fn b_hcomp(k: &Kernel, args: &[Rc<V>]) -> Option<Rc<V>> {
                 hcomp_v(k, &p_j, &psi, &system, &base)
             }))
         }
-        // `Type`: stuck until Glue (stage 5). `Neutral`: fall through to
-        // user rules, otherwise a formal composition.
+        V::Type => Some(crate::glue::hcomp_type(k, phi, u, u0)),
+        V::Neutral { .. } if crate::glue::glue_args(a).is_some() => {
+            let (ga, gphi, gte) = crate::glue::glue_args(a).unwrap();
+            Some(crate::glue::hcomp_glue(k, &ga, &gphi, &gte, phi, u, u0))
+        }
+        V::Sys(bs) => {
+            let branches = bs
+                .iter()
+                .map(|(f, b)| (f.clone(), hcomp_v(k, b, phi, u, u0)))
+                .collect();
+            Some(sys_v(k, branches))
+        }
         _ => None,
     }
 }

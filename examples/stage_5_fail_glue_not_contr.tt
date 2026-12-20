@@ -1,0 +1,4 @@
+// expect: type mismatch
+axiom Bool : Type;
+axiom h    : forall y : Bool. Bool;
+check Glue Bool [true |-> [Bool, [\x. x, h]]] : Type;
