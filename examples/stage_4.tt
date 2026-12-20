@@ -1,0 +1,156 @@
+////////////////////////////////////////////////////////////////////////////////
+// Stage 4: higher inductive types
+////////////////////////////////////////////////////////////////////////////////
+
+// ---- Prelude (copied between stage files) ----------------------------------
+
+axiom Unit : Type;
+axiom unit : Unit;
+
+axiom Bool  : Type;
+axiom true  : Bool;
+axiom false : Bool;
+axiom case_bool : forall X : Type. X -> X -> Bool -> X;
+rule case_bool ?X ?t ?f true  := t;
+rule case_bool ?X ?t ?f false := f;
+rule transp (\i. Bool) ?phi ?x := x;
+rule hcomp Bool (\i. []) ?x := x;
+
+let not : Bool -> Bool := \b. case_bool Bool false true b;
+
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+rule transp (\i. Nat) ?phi ?x := x;
+rule hcomp Nat (\i. []) ?x := x;
+
+let one : Nat := succ zero;
+let two : Nat := succ one;
+
+let refl : forall A : Type. forall a : A. a = a := \A. \a. \i. a;
+let cong : forall A : Type. forall B : Type. forall f : A -> B.
+           forall x : A. forall y : A. x = y -> f x = f y :=
+    \A. \B. \f. \x. \y. \p. \i. f (p i);
+let transport : forall A : Type. forall B : Type. A = B -> A -> B :=
+    \A. \B. \p. \a. transp (\i. p i) 0 a;
+
+let isProp : Type -> Type := \A. forall x : A. forall y : A. x = y;
+let isSet  : Type -> Type := \A. forall x : A. forall y : A. forall p : x = y. forall q : x = y. p = q;
+
+// ---- Propositional truncation ---------------------------------------------------
+
+axiom Trunc  : Type -> Type;
+axiom tin    : forall A : Type. A -> Trunc A;
+axiom squash : forall A : Type. forall x : Trunc A. forall y : Trunc A. x = y;
+
+axiom Trunc_rec : forall A : Type. forall B : Type. isProp B -> (A -> B) -> Trunc A -> B;
+
+rule Trunc_rec ?A ?B ?h ?f (tin ?A ?a) := f a;
+rule Trunc_rec ?A ?B ?h ?f (squash ?A ?x ?y ?j) :=
+    h (Trunc_rec A B h f x) (Trunc_rec A B h f y) j;
+rule Trunc_rec ?A ?B ?h ?f (hcomp (Trunc ?A) (\i. [?phi |-> ?u i]) ?u0) :=
+    hcomp B (\i. [phi |-> Trunc_rec A B h f (u i)]) (Trunc_rec A B h f u0);
+
+// Transport at Trunc: push into each constructor (Trunc is parameterized).
+rule transp (\i. Trunc (?A i)) ?phi (tin ?A0 ?a) :=
+    tin (A 1) (transp A phi a);
+rule transp (\i. Trunc (?A i)) ?phi (squash ?A0 ?x ?y ?j) :=
+    squash (A 1) (transp (\i. Trunc (A i)) phi x) (transp (\i. Trunc (A i)) phi y) j;
+rule transp (\i. Trunc (?A i)) ?phi (hcomp ?T (\k. [?psi |-> ?u k]) ?u0) :=
+    hcomp (Trunc (A 1)) (\k. [psi |-> transp (\i. Trunc (A i)) phi (u k)])
+        (transp (\i. Trunc (A i)) phi u0);
+
+let trunc_isProp : forall A : Type. isProp (Trunc A) := \A. squash A;
+
+let Trunc_map : forall A : Type. forall B : Type. (A -> B) -> Trunc A -> Trunc B :=
+    \A. \B. \f. Trunc_rec A (Trunc B) (squash B) (\a. tin B (f a));
+
+eval Trunc_map Nat Nat succ (tin Nat one);                                 // => tin Nat (succ (succ zero))
+eval Trunc_map Nat Nat succ (squash Nat (tin Nat zero) (tin Nat one) 0);  // => tin Nat (succ zero)
+eval Trunc_map Nat Nat succ (squash Nat (tin Nat zero) (tin Nat one) 1);  // => tin Nat (succ (succ zero))
+
+// The squash rule fires at an interval variable, not just at the endpoints.
+eval (\i : I. Trunc_map Nat Nat succ (squash Nat (tin Nat zero) (tin Nat one) i) : I -> Trunc Nat); // => \ i . squash Nat (tin Nat (succ zero)) (tin Nat (succ (succ zero))) i
+
+// The image of squash is a path between the images of its endpoints.
+check (\x : Trunc Nat. \y : Trunc Nat. cong (Trunc Nat) (Trunc Nat) (Trunc_map Nat Nat succ) x y (squash Nat x y))
+    : forall x : Trunc Nat. forall y : Trunc Nat.
+      Trunc_map Nat Nat succ x = Trunc_map Nat Nat succ y;
+
+// The hcomp rule pushes the eliminator into the walls and the floor.
+check (\i : I. refl (Trunc Nat)
+          (hcomp (Trunc Nat) (\k. [i = 1 |-> squash Nat (tin Nat one) (tin Nat two) k]) (tin Nat one)))
+    : forall i : I.
+      Trunc_map Nat Nat succ
+          (hcomp (Trunc Nat) (\k. [i = 1 |-> squash Nat (tin Nat zero) (tin Nat one) k]) (tin Nat zero))
+      = hcomp (Trunc Nat) (\k. [i = 1 |-> squash Nat (tin Nat one) (tin Nat two) k]) (tin Nat one);
+
+// All points are equal once truncated.
+let tt_is_ff : tin Bool true = tin Bool false := squash Bool (tin Bool true) (tin Bool false);
+
+eval transport (Trunc Nat) (Trunc Nat) (refl Type (Trunc Nat)) (tin Nat two); // => tin Nat (succ (succ zero))
+
+// ---- Set quotients --------------------------------------------------------------
+
+axiom Quot    : forall A : Type. (A -> A -> Type) -> Type;
+axiom class   : forall A : Type. forall R : A -> A -> Type. A -> Quot A R;
+axiom eq      : forall A : Type. forall R : A -> A -> Type.
+                forall a : A. forall b : A. R a b -> class A R a = class A R b;
+axiom qsquash : forall A : Type. forall R : A -> A -> Type. isSet (Quot A R);
+
+axiom Quot_rec :
+    forall A : Type. forall R : A -> A -> Type. forall B : Type.
+    isSet B ->
+    forall f : A -> B.
+    (forall a : A. forall b : A. R a b -> f a = f b) ->
+    Quot A R -> B;
+
+rule Quot_rec ?A ?R ?B ?sB ?f ?feq (class ?A ?R ?a) := f a;
+rule Quot_rec ?A ?R ?B ?sB ?f ?feq (eq ?A ?R ?a ?b ?r ?i) := feq a b r i;
+rule Quot_rec ?A ?R ?B ?sB ?f ?feq (qsquash ?A ?R ?x ?y ?p ?q ?i ?j) :=
+    sB (Quot_rec A R B sB f feq x) (Quot_rec A R B sB f feq y)
+       (\k. Quot_rec A R B sB f feq (p k))
+       (\k. Quot_rec A R B sB f feq (q k))
+       i j;
+rule Quot_rec ?A ?R ?B ?sB ?f ?feq (hcomp (Quot ?A ?R) (\k. [?phi |-> ?u k]) ?u0) :=
+    hcomp B (\k. [phi |-> Quot_rec A R B sB f feq (u k)]) (Quot_rec A R B sB f feq u0);
+
+// Transport at Quot, pushing into constructors.
+rule transp (\i. Quot (?A i) (?R i)) ?phi (class ?A0 ?R0 ?a) :=
+    class (A 1) (R 1) (transp A phi a);
+rule transp (\i. Quot (?A i) (?R i)) ?phi (eq ?A0 ?R0 ?a ?b ?r ?j) :=
+    eq (A 1) (R 1) (transp A phi a) (transp A phi b)
+       (transp (\i. R i (transp (\k. A (min i k)) (max phi (neg i)) a)
+                        (transp (\k. A (min i k)) (max phi (neg i)) b))
+               phi r)
+       j;
+rule transp (\i. Quot (?A i) (?R i)) ?phi (qsquash ?A0 ?R0 ?x ?y ?p ?q ?i ?j) :=
+    qsquash (A 1) (R 1)
+        (transp (\i. Quot (A i) (R i)) phi x)
+        (transp (\i. Quot (A i) (R i)) phi y)
+        (\k. transp (\i. Quot (A i) (R i)) phi (p k))
+        (\k. transp (\i. Quot (A i) (R i)) phi (q k))
+        i j;
+rule transp (\i. Quot (?A i) (?R i)) ?phi (hcomp ?T (\k. [?psi |-> ?u k]) ?u0) :=
+    hcomp (Quot (A 1) (R 1)) (\k. [psi |-> transp (\i. Quot (A i) (R i)) phi (u k)])
+        (transp (\i. Quot (A i) (R i)) phi u0);
+
+// Bool modulo the total relation: true and false become equal.
+let Total : Bool -> Bool -> Type := \a. \b. Unit;
+let Q : Type := Quot Bool Total;
+let q_eq : class Bool Total true = class Bool Total false := eq Bool Total true false unit;
+
+let qnot : Q -> Q :=
+    Quot_rec Bool Total Q (qsquash Bool Total)
+        (\b. class Bool Total (not b))
+        (\a. \b. \r. eq Bool Total (not a) (not b) unit);
+
+check refl Q (class Bool Total false) : qnot (class Bool Total true) = class Bool Total false;
+check refl Q (class Bool Total false) : qnot (eq Bool Total true false unit 0) = class Bool Total false;
+check refl Q (class Bool Total true)  : qnot (eq Bool Total true false unit 1) = class Bool Total true;
+
+// The image of a path constructor is a path constructor (via eta).
+let qnot_eq : class Bool Total false = class Bool Total true :=
+    \i. qnot (eq Bool Total true false unit i);
+check refl (class Bool Total false = class Bool Total true) qnot_eq
+    : qnot_eq = eq Bool Total false true unit;

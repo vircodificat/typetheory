@@ -1,0 +1,526 @@
+////////////////////////////////////////////////////////////////////////////////
+// Tutorial: higher inductive types
+////////////////////////////////////////////////////////////////////////////////
+//
+// This file teaches higher inductive types (HITs): types that are given by
+// points AND paths. It covers
+//
+//   * how to declare a HIT with `axiom`: point and path constructors;
+//   * how to write a function out of a HIT with `rule`: one rule per point
+//     constructor, one per path constructor, and one for hcomp;
+//   * the boundary check, which makes sure the path rules fit the point
+//     rules;
+//   * transport at a HIT;
+//   * two standard examples: propositional truncation and set quotients.
+//
+// It assumes you have read examples/tutorial_faces.tt and
+// examples/tutorial_hcomp.tt.
+//
+// Run the file with
+//
+//   cargo run -- examples/tutorial_hits.tt
+//
+// Every uncommented line typechecks. Some examples are wrong on purpose, to
+// show what goes wrong. Those are commented out, and the error the checker
+// reports for each is shown right below it.
+
+// ---- Prelude ----------------------------------------------------------------
+
+axiom Unit : Type;
+axiom unit : Unit;
+
+axiom Bool  : Type;
+axiom true  : Bool;
+axiom false : Bool;
+axiom case_bool : forall X : Type. X -> X -> Bool -> X;
+rule case_bool ?X ?t ?f true  := t;
+rule case_bool ?X ?t ?f false := f;
+rule transp (\i. Bool) ?phi ?x := x;
+rule hcomp Bool (\i. []) ?x := x;
+
+let not : Bool -> Bool := \b. case_bool Bool false true b;
+
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+rule transp (\i. Nat) ?phi ?x := x;
+rule hcomp Nat (\i. []) ?x := x;
+
+let one : Nat := succ zero;
+let two : Nat := succ one;
+
+let refl : forall A : Type. forall a : A. a = a :=
+    \A. \a. \i. a;
+
+let trans : forall A : Type. forall x : A. forall y : A. forall z : A.
+            x = y -> y = z -> x = z :=
+    \A. \x. \y. \z. \u. \v. \i. hcomp A (\k. [i = 0 |-> x, i = 1 |-> v k]) (u i);
+
+let isProp : Type -> Type := \A. forall x : A. forall y : A. x = y;
+let isSet  : Type -> Type :=
+    \A. forall x : A. forall y : A. forall p : x = y. forall q : x = y. p = q;
+
+////////////////////////////////////////////////////////////////////////////////
+// 1. Points and paths
+////////////////////////////////////////////////////////////////////////////////
+//
+// An ordinary inductive type, like Nat, is given by its POINT CONSTRUCTORS:
+// zero and succ. A higher inductive type may also have PATH CONSTRUCTORS:
+// constructors that build paths, not points.
+//
+// The simplest HIT is the circle. It has one point, base, and one path,
+// loop, from base to itself:
+//
+//                 loop
+//              .-------.
+//             /         \
+//             \         /
+//              '-------'
+//                base
+//
+// There is no special syntax. Both constructors are axioms. A path
+// constructor is an axiom whose type ends in `=` (or PathP):
+
+axiom S1   : Type;
+axiom base : S1;
+axiom loop : base = base;
+
+rule transp (\i. S1) ?phi ?x := x;
+
+// (The transp rule is explained in section 7.)
+//
+// A path constructor is a function out of the interval, and it has the
+// endpoints its type says. These hold by computation, not by axiom: the
+// checker records the endpoints of every path application.
+
+eval loop 0; // => base
+eval loop 1; // => base
+
+// In between, `loop i` is a new point of S1, and nothing more is known
+// about it:
+
+eval (\i : I. loop i : I -> S1); // => \ i . loop i
+
+////////////////////////////////////////////////////////////////////////////////
+// 2. Functions out of a HIT
+////////////////////////////////////////////////////////////////////////////////
+//
+// A function out of Nat is given by what it does on zero and on succ. A
+// function out of S1 is given by what it does on base and on loop. Since
+// loop is a path, it has to go to a path, and since loop starts and ends at
+// base, that path has to start and end at the image of base.
+//
+// This is the RECURSOR of the circle. It takes a type B, a point b, and a
+// loop l at b:
+
+axiom S1_rec : forall B : Type. forall b : B. b = b -> S1 -> B;
+
+// One rule for the point constructor:
+
+rule S1_rec ?B ?b ?l base := b;
+
+// And one rule for the path constructor. The pattern `loop ?j` matches
+// loop at ANY point j of the interval, not just at the endpoints:
+
+rule S1_rec ?B ?b ?l (loop ?j) := l j;
+
+// Let's try it on a type where we know nothing, so the result is easy to
+// read:
+
+axiom X  : Type;
+axiom x0 : X;
+axiom xl : x0 = x0;
+
+eval S1_rec X x0 xl base;                         // => x0
+eval (\i : I. S1_rec X x0 xl (loop i) : I -> X);  // => \ i . xl i
+
+// So the recursor sends the path `\i. loop i` to the path `\i. xl i`. The
+// checker compares paths up to eta, so the image of loop is xl itself:
+
+check refl (x0 = x0) xl : ((\i. S1_rec X x0 xl (loop i)) : x0 = x0) = xl;
+
+// For example, the map from the circle to itself that goes around twice
+// sends loop to the composite of loop with itself:
+
+let loop2 : base = base := trans S1 base base base loop loop;
+let double : S1 -> S1 := S1_rec S1 base loop2;
+
+eval (\i : I. double (loop i) : I -> S1); // => \ i . hcomp S1 (\ k . [ i = 0 |-> base, i = 1 |-> loop k ]) (loop i)
+
+// The result is a stuck hcomp. Section 4 explains why that is the right
+// answer.
+
+////////////////////////////////////////////////////////////////////////////////
+// 3. The boundary check
+////////////////////////////////////////////////////////////////////////////////
+//
+// The rule for loop has a duty. At j = 0, `loop j` is base, so the rule for
+// base also applies there. The two rules must agree:
+//
+//     S1_rec B b l (loop 0)  =  S1_rec B b l base  =  b      by the base rule
+//     S1_rec B b l (loop 0)  =  l 0                =  b      by the loop rule
+//
+// They do, because l : b = b. If they did not, the result would depend on
+// which rule fired first, and the theory would be inconsistent.
+//
+// The checker verifies this for every rule whose pattern applies a path to
+// a hole, like `loop ?j`. For each such hole and each endpoint, it puts the
+// endpoint into the pattern, computes the left-hand side with the rules
+// declared so far, computes the right-hand side, and compares them.
+//
+// The most common mistake is to send a path constructor to something that
+// is not a path between the right points. Sending loop to a constant is
+// fine if the constant is the image of base, but not otherwise:
+//
+//   axiom bad1 : S1 -> Nat;
+//   rule bad1 base := zero;
+//   rule bad1 (loop ?j) := one;
+//   -- in rule `bad1`: boundary mismatch at `j = 0`: rule gives
+//   --   `succ zero`, but the endpoint reduces to `zero`
+//
+// The right-hand side is typechecked first, so a path with the wrong TYPE
+// is caught earlier, as a type mismatch. The boundary check catches the
+// cases where the right-hand side is well typed but sits in the wrong
+// place.
+//
+// Because the check computes the left-hand side with the rules declared
+// SO FAR, the rules for point constructors must come before the rules for
+// path constructors:
+//
+//   axiom bad2 : S1 -> Nat;
+//   rule bad2 (loop ?j) := zero;
+//   -- in rule `bad2`: boundary mismatch at `j = 0`: rule gives `zero`,
+//   --   but the endpoint reduces to `bad2 base` (declare the rule for
+//   --   `base` first)
+//
+// Note what the check does NOT do. It checks that each rule fits the rules
+// before it at the endpoints. It does not check that the rules, taken
+// together, are confluent in every other respect. Rules are trusted for
+// that.
+
+////////////////////////////////////////////////////////////////////////////////
+// 4. hcomp is a constructor
+////////////////////////////////////////////////////////////////////////////////
+//
+// In section 2, `double (loop i)` computed to
+//
+//     hcomp S1 (\k. [i = 0 |-> base, i = 1 |-> loop k]) (loop i)
+//
+// and stopped. That is because S1 has no rules for hcomp, and it should not
+// have any. For a HIT, a stuck hcomp is a new point of the type, as if hcomp
+// were one more constructor. The composite of loop with itself is a path
+// that goes around twice. It is not loop, and it is not refl, so there is
+// nothing for it to compute to.
+//
+// For Nat, the prelude has the rule
+//
+//     rule hcomp Nat (\i. []) ?x := x;
+//
+// A HIT gets NO such rule. Instead, since hcomp acts like a constructor,
+// every function out of a HIT gets a rule for it, just as it gets a rule
+// for each constructor. The function goes inside the box: it is applied to
+// the walls and to the floor, and the result is composed in the target
+// type.
+
+rule S1_rec ?B ?b ?l (hcomp S1 (\k. [?phi |-> ?u k]) ?x) :=
+    hcomp B (\k. [phi |-> S1_rec B b l (u k)]) (S1_rec B b l x);
+
+// (The pattern syntax is explained in section 6 of the hcomp tutorial.
+// ?u is only defined on the face phi, so it may only be used inside the
+// system on phi.)
+//
+// Here is a box with one wall. Its floor is base, and its wall, on i = 1,
+// is loop:
+
+let box : I -> S1 := \i. hcomp S1 (\k. [i = 1 |-> loop k]) base;
+
+eval (\i : I. S1_rec X x0 xl (box i) : I -> X); // => \ i . hcomp X (\ k . [ i = 1 |-> xl k ]) x0
+
+// The recursor went into the box: the floor became x0 and the wall became
+// xl.
+//
+// Why not have both rules, the empty-system rule for S1 and the hcomp rule
+// for S1_rec? Because together they are not confluent. Take the term
+//
+//     S1_rec B b l (hcomp S1 (\k. []) base)
+//
+// The empty-system rule turns the inner hcomp into base, and the whole
+// term into b. The hcomp rule turns it into
+//
+//     hcomp B (\k. []) b
+//
+// and for many B, that is not b. For example, when B is a path type, an
+// hcomp with no walls does not return its floor (section 5 of the hcomp
+// tutorial). So each type has to pick one of the two rules. Ordinary data
+// types pick the empty-system rule; HITs pick the hcomp rules.
+//
+// With several walls, the recursor is pushed onto all of them at once,
+// which leaves it applied to a system:
+
+eval (\i : I. S1_rec X x0 xl (loop2 i) : I -> X); // => \ i . hcomp X (\ k . [ i = 1 \/ i = 0 |-> S1_rec X x0 xl [ i = 0 |-> base, i = 1 |-> loop k ] ]) (xl i)
+
+// The term `S1_rec X x0 xl [i = 0 |-> base, i = 1 |-> loop k]` is stuck
+// as written, but it only exists under the face `i = 1 \/ i = 0`, and the
+// checker restricts it to each face when it compares terms. So it still
+// behaves correctly. At the endpoints, for instance:
+
+eval S1_rec X x0 xl (loop2 0); // => x0
+eval S1_rec X x0 xl (loop2 1); // => x0
+
+////////////////////////////////////////////////////////////////////////////////
+// 5. Propositional truncation
+////////////////////////////////////////////////////////////////////////////////
+//
+// The propositional truncation of a type A has a point for every point of
+// A, and a path between ANY two of its points. So it remembers whether A
+// has a point, but not which one.
+
+axiom Trunc  : Type -> Type;
+axiom tin    : forall A : Type. A -> Trunc A;
+axiom squash : forall A : Type. forall x : Trunc A. forall y : Trunc A. x = y;
+
+// Two things are new here.
+//
+//   * Trunc takes a parameter, A. Every constructor takes A as its first
+//     argument.
+//   * The endpoints of squash are not constructors: squash A x y runs
+//     between two arbitrary points x and y. They may be points of the form
+//     `tin A a`, or `squash` applied to something, or hcomps.
+//
+// The type says that Trunc A is a proposition:
+
+let trunc_isProp : forall A : Type. isProp (Trunc A) := \A. squash A;
+
+let tt_is_ff : tin Bool true = tin Bool false :=
+    squash Bool (tin Bool true) (tin Bool false);
+
+// To map out of Trunc A into B, squash must go to a path in B between any
+// two points. Such paths exist only if B itself is a proposition. So the
+// recursor asks for a proof h of that:
+
+axiom Trunc_rec : forall A : Type. forall B : Type. isProp B -> (A -> B) -> Trunc A -> B;
+
+rule Trunc_rec ?A ?B ?h ?f (tin ?A ?a) := f a;
+rule Trunc_rec ?A ?B ?h ?f (squash ?A ?x ?y ?j) :=
+    h (Trunc_rec A B h f x) (Trunc_rec A B h f y) j;
+rule Trunc_rec ?A ?B ?h ?f (hcomp (Trunc ?A) (\i. [?phi |-> ?u i]) ?u0) :=
+    hcomp B (\i. [phi |-> Trunc_rec A B h f (u i)]) (Trunc_rec A B h f u0);
+
+// The squash rule passes the boundary check: at j = 0, both sides compute
+// to `Trunc_rec A B h f x`, because `h X Y : X = Y` has the endpoint X. And
+// since x is a variable, there is nothing more to compute: the check holds
+// whichever rules come before.
+//
+// Trying to map out of Trunc into a type that is not a proposition fails.
+// There is no h to use, and nothing else fits:
+//
+//   axiom bad3 : forall A : Type. (A -> Nat) -> Trunc A -> Nat;
+//   rule bad3 ?A ?f (tin ?A ?a) := f a;
+//   rule bad3 ?A ?f (squash ?A ?x ?y ?j) := zero;
+//   -- in rule `bad3`: boundary mismatch at `j = 0`: rule gives `zero`,
+//   --   but the endpoint reduces to `bad3 ?A ?f ?x`
+//
+// (Pattern variables are printed with a `?`.)
+//
+// Trunc is a functor: a function A -> B gives a function Trunc A -> Trunc B.
+// The target Trunc B is a proposition, by squash:
+
+let Trunc_map : forall A : Type. forall B : Type. (A -> B) -> Trunc A -> Trunc B :=
+    \A. \B. \f. Trunc_rec A (Trunc B) (squash B) (\a. tin B (f a));
+
+eval Trunc_map Nat Nat succ (tin Nat one); // => tin Nat (succ (succ zero))
+
+// It sends squash to squash, at every point of the interval:
+
+eval (\i : I. Trunc_map Nat Nat succ (squash Nat (tin Nat zero) (tin Nat one) i) : I -> Trunc Nat); // => \ i . squash Nat (tin Nat (succ zero)) (tin Nat (succ (succ zero))) i
+
+////////////////////////////////////////////////////////////////////////////////
+// 6. Set quotients and 2-dimensional constructors
+////////////////////////////////////////////////////////////////////////////////
+//
+// The quotient of a type A by a relation R has a point `class a` for each a
+// in A, and a path `eq` between `class a` and `class b` whenever R a b. To
+// make sure it has no other interesting paths, it is also truncated to a
+// SET: any two paths with the same endpoints are equal.
+
+axiom Quot    : forall A : Type. (A -> A -> Type) -> Type;
+axiom class   : forall A : Type. forall R : A -> A -> Type. A -> Quot A R;
+axiom eq      : forall A : Type. forall R : A -> A -> Type.
+                forall a : A. forall b : A. R a b -> class A R a = class A R b;
+axiom qsquash : forall A : Type. forall R : A -> A -> Type. isSet (Quot A R);
+
+// The endpoints of eq ARE constructors: `eq A R a b r 0` is `class A R a`.
+//
+// qsquash is a 2-DIMENSIONAL constructor. Given two paths p and q from x
+// to y, `qsquash A R x y p q` is a path from p to q, that is, a square:
+//
+//                        q j
+//                 x  ---------->  y
+//                 ^               ^
+//           x     |               |     y           i
+//                 |               |                 ^
+//                 x  ---------->  y                 |
+//                        p j                        +---> j
+//
+// `qsquash A R x y p q i j` is the point of the square at (i, j). At i = 0
+// it is p j, at i = 1 it is q j, at j = 0 it is x, and at j = 1 it is y.
+//
+// A function out of a quotient must send related points to equal points,
+// and its target must be a set:
+
+axiom Quot_rec :
+    forall A : Type. forall R : A -> A -> Type. forall B : Type.
+    isSet B ->
+    forall f : A -> B.
+    (forall a : A. forall b : A. R a b -> f a = f b) ->
+    Quot A R -> B;
+
+rule Quot_rec ?A ?R ?B ?sB ?f ?feq (class ?A ?R ?a) := f a;
+rule Quot_rec ?A ?R ?B ?sB ?f ?feq (eq ?A ?R ?a ?b ?r ?i) := feq a b r i;
+
+// The eq rule is checked against the class rule: at i = 0 the left-hand
+// side is `Quot_rec … (class A R a)`, which the class rule turns into f a,
+// and the right-hand side is `feq a b r 0`, which is also f a. This is
+// where the order of the rules matters (section 3).
+//
+// The qsquash rule sends the square to a square in B, built by sB from the
+// images of x, y, p and q:
+
+rule Quot_rec ?A ?R ?B ?sB ?f ?feq (qsquash ?A ?R ?x ?y ?p ?q ?i ?j) :=
+    sB (Quot_rec A R B sB f feq x) (Quot_rec A R B sB f feq y)
+       (\k. Quot_rec A R B sB f feq (p k))
+       (\k. Quot_rec A R B sB f feq (q k))
+       i j;
+
+// The pattern has two holes in path position, ?i and ?j. The boundary
+// check checks each of them on its own, with the other left as a variable:
+// i = 0, i = 1, j = 0 and j = 1. So it checks all four sides of the square.
+// Swapping i and j gives a square with the right type and the wrong sides:
+//
+//   rule Quot_rec ?A ?R ?B ?sB ?f ?feq (qsquash ?A ?R ?x ?y ?p ?q ?i ?j) :=
+//       sB (Quot_rec A R B sB f feq x) (Quot_rec A R B sB f feq y)
+//          (\k. Quot_rec A R B sB f feq (p k))
+//          (\k. Quot_rec A R B sB f feq (q k))
+//          j i;
+//   -- in rule `Quot_rec`: boundary mismatch at `i = 0`: rule gives
+//   --   `Quot_rec ?A ?R ?B ?sB ?f ?feq ?x`, but the endpoint reduces to
+//   --   `Quot_rec ?A ?R ?B ?sB ?f ?feq (?p ?j)`
+
+rule Quot_rec ?A ?R ?B ?sB ?f ?feq (hcomp (Quot ?A ?R) (\k. [?phi |-> ?u k]) ?u0) :=
+    hcomp B (\k. [phi |-> Quot_rec A R B sB f feq (u k)]) (Quot_rec A R B sB f feq u0);
+
+// For an example, take Bool modulo the relation that relates everything.
+// Negation respects it, since everything is related:
+
+let Total : Bool -> Bool -> Type := \a. \b. Unit;
+let Q : Type := Quot Bool Total;
+
+let qnot : Q -> Q :=
+    Quot_rec Bool Total Q (qsquash Bool Total)
+        (\b. class Bool Total (not b))
+        (\a. \b. \r. eq Bool Total (not a) (not b) unit);
+
+eval qnot (class Bool Total true); // => class Bool (\ a . \ b . Unit) false
+
+// And it sends eq to eq:
+
+let qnot_eq : class Bool Total false = class Bool Total true :=
+    \i. qnot (eq Bool Total true false unit i);
+
+check refl (class Bool Total false = class Bool Total true) qnot_eq
+    : qnot_eq = eq Bool Total false true unit;
+
+////////////////////////////////////////////////////////////////////////////////
+// 7. Transport at a HIT
+////////////////////////////////////////////////////////////////////////////////
+//
+// Every type needs a transp rule. For a HIT WITHOUT parameters, like S1,
+// the line of types `\i. S1` is constant, and transport along it is the
+// identity. That is the rule from section 1:
+//
+//     rule transp (\i. S1) ?phi ?x := x;
+//
+// A HIT WITH parameters is different. A line of types `\i. Trunc (A i)`
+// moves when A does. Transport along it pushes into each constructor,
+// transporting the arguments along A. One rule per point constructor:
+
+rule transp (\i. Trunc (?A i)) ?phi (tin ?A0 ?a) :=
+    tin (A 1) (transp A phi a);
+
+// one per path constructor:
+
+rule transp (\i. Trunc (?A i)) ?phi (squash ?A0 ?x ?y ?j) :=
+    squash (A 1) (transp (\i. Trunc (A i)) phi x) (transp (\i. Trunc (A i)) phi y) j;
+
+// and one for hcomp, which goes into the walls and the floor:
+
+rule transp (\i. Trunc (?A i)) ?phi (hcomp ?T (\k. [?psi |-> ?u k]) ?u0) :=
+    hcomp (Trunc (A 1)) (\k. [psi |-> transp (\i. Trunc (A i)) phi (u k)])
+        (transp (\i. Trunc (A i)) phi u0);
+
+// The squash rule has a path position, so it is boundary checked like any
+// other rule: at j = 0 both sides are `transp (\i. Trunc (A i)) phi x`.
+//
+// To see the rules at work, take a line of types L from Y to Z:
+
+axiom Y  : Type;
+axiom Z  : Type;
+axiom y0 : Y;
+axiom y1 : Y;
+axiom L  : Y = Z;
+
+eval transp (\i. Trunc (L i)) 0 (tin Y y0); // => tin Z (transp (\ i . L i) 0 y0)
+
+axiom r : I;
+eval transp (\i. Trunc (L i)) 0 (squash Y (tin Y y0) (tin Y y1) r); // => squash Z (tin Z (transp (\ i . L i) 0 y0)) (tin Z (transp (\ i . L i) 0 y1)) r
+
+// The transported points are stuck, because nothing is known about L. But
+// the squash has been pushed through to the other end.
+//
+// These rules are trusted. The boundary check makes sure their endpoints
+// are right, but it does not check that they really are a transport (for
+// instance, that they do nothing when phi is 1). Writing them correctly is
+// up to you.
+
+////////////////////////////////////////////////////////////////////////////////
+// 8. Caveats
+////////////////////////////////////////////////////////////////////////////////
+//
+// * Canonicity holds only up to paths. A closed term of type Trunc Nat need
+//   not compute to `tin Nat n` or to a squash: it may be a stuck hcomp
+//   (section 4). It is only connected to such a point by a path.
+//
+// * The kernel does not check that a HIT is set up consistently. Giving S1
+//   the rule `hcomp S1 (\i. []) ?x := x` and also giving S1_rec its hcomp
+//   rule breaks confluence (section 4). The kernel trusts you here.
+//
+// * There are no indexed HITs.
+//
+// * The examples only use recursors (non-dependent eliminators). Dependent
+//   eliminators work the same way, but their hcomp rule needs comp over the
+//   motive, together with hfill.
+
+////////////////////////////////////////////////////////////////////////////////
+// Summary
+////////////////////////////////////////////////////////////////////////////////
+//
+//   point constructor     an axiom:   axiom base : S1;
+//   path constructor      an axiom whose type ends in `=`:
+//                                     axiom loop : base = base;
+//                         its endpoints compute: loop 0 = base
+//   higher constructor    an axiom whose type is a path between paths:
+//                                     axiom qsquash : … isSet (Quot A R);
+//
+//   function out of a HIT one rule per constructor, in order:
+//                           1. point constructors
+//                           2. path constructors, e.g. `rec … (loop ?j) := l j`
+//                           3. hcomp: `rec … (hcomp D (\i. [?phi |-> ?u i]) ?x)
+//                                := hcomp B (\i. [phi |-> rec … (u i)]) (rec … x)`
+//
+//   boundary check        every hole in a path position, at 0 and at 1:
+//                         the rule must agree with the earlier rules
+//
+//   hcomp at a HIT        a constructor: no `hcomp D (\i. []) ?x := x` rule
+//
+//   transp at a HIT       no parameters: `transp (\i. D) ?phi ?x := x`
+//                         parameters: one rule per constructor, plus hcomp

@@ -1,0 +1,9 @@
+// expect: type mismatch
+axiom Nat : Type;
+axiom zero : Nat;
+axiom Trunc  : Type -> Type;
+axiom tin    : forall A : Type. A -> Trunc A;
+axiom squash : forall A : Type. forall x : Trunc A. forall y : Trunc A. x = y;
+let refl : forall A : Type. forall a : A. a = a := \A. \a. \i. a;
+check (\x : Trunc Nat. \y : Trunc Nat. refl (Trunc Nat) (squash Nat x y 0))
+    : forall x : Trunc Nat. forall y : Trunc Nat. squash Nat x y 0 = y;

@@ -202,7 +202,6 @@ let inv : b = a := \i. hcomp A (\k. [i = 0 |-> p k, i = 1 |-> a]) a;
 
 eval inv 0; // => b
 eval inv 1; // => a
-panic;
 
 // A single hcomp can compose three paths. Use q as the floor, and hang p
 // backwards on the left so that its top is a:

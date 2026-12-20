@@ -1,0 +1,7 @@
+// expect: expected `I`
+axiom Nat : Type;
+axiom zero : Nat;
+axiom Trunc  : Type -> Type;
+axiom tin    : forall A : Type. A -> Trunc A;
+axiom squash : forall A : Type. forall x : Trunc A. forall y : Trunc A. x = y;
+check (\x : Trunc Nat. squash Nat x x zero) : Trunc Nat -> Trunc Nat;

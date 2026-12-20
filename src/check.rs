@@ -611,12 +611,9 @@ impl<'g> Kernel<'g> {
         binds: &mut Vec<(String, Rc<V>)>,
         lam: &[(String, Rc<V>)],
     ) -> bool {
-        match (p, e) {
-            (Term::PApp { arg, .. }, Elim::PApp { arg: a, .. }) => {
-                self.match_pat(arg, a, binds, lam)
-            }
-            (Term::PApp { .. }, _) | (_, Elim::PApp { .. }) => false,
-            (_, Elim::App(v)) => self.match_pat(p, v, binds, lam),
+        match e {
+            Elim::App(v) => self.match_pat(p, v, binds, lam),
+            Elim::PApp { .. } => false,
         }
     }
 
@@ -2424,6 +2421,81 @@ impl<'g> Kernel<'g> {
         Ok(out)
     }
 
+    fn check_rule_boundary(
+        &self,
+        name: &str,
+        c: &Ctx,
+        pats: &[Term],
+        rhs: &Term,
+    ) -> Result<(), String> {
+        let mut holes: Vec<(usize, String)> = Vec::new();
+        for (idx, p) in pats.iter().enumerate() {
+            let mut found = Vec::new();
+            papp_holes(p, &mut found);
+            for h in found {
+                if !holes.iter().any(|(_, m)| *m == h) {
+                    holes.push((idx, h));
+                }
+            }
+        }
+        if holes.is_empty() {
+            return Ok(());
+        }
+        let args: Vec<Term> = pats.iter().map(holes_to_vars).collect();
+        let lhs_t = app_terms(name, &args);
+        for (idx, j) in &holes {
+            let is_free = matches!(
+                c.env.lookup(j).as_deref(),
+                Some(V::Neutral { spine, .. }) if spine.is_empty()
+            );
+            if !is_free {
+                continue;
+            }
+            let surface = c
+                .locals
+                .iter()
+                .rev()
+                .find(|l| l.unique == *j)
+                .map(|l| l.surface.clone())
+                .unwrap_or_else(|| strip_unique(j).to_string());
+            for e in [false, true] {
+                let f = if e { Formula::one() } else { Formula::zero() };
+                let env = c.env.extend(j, Rc::new(V::Formula(f)));
+                let lhs = self.eval(&env, &lhs_t);
+                let rhs_v = self.eval(&env, rhs);
+                if self.conv(&lhs, &rhs_v) {
+                    continue;
+                }
+                let mut msg = format!(
+                    "boundary mismatch at `{} = {}`: rule gives `{}`, but the endpoint reduces to `{}`",
+                    surface,
+                    if e { 1 } else { 0 },
+                    self.nf(&rhs_v),
+                    self.nf(&lhs)
+                );
+                if let Some(ctor) = self.stuck_constructor(name, &lhs, *idx) {
+                    msg.push_str(&format!(" (declare the rule for `{}` first)", ctor));
+                }
+                return Err(msg);
+            }
+        }
+        Ok(())
+    }
+
+    fn stuck_constructor(&self, name: &str, lhs: &Rc<V>, idx: usize) -> Option<String> {
+        let V::Neutral { head, spine } = &**lhs else { return None };
+        if head != name {
+            return None;
+        }
+        let Some(Elim::App(arg)) = spine.get(idx) else { return None };
+        let V::Neutral { head: ctor, .. } = &**arg else { return None };
+        let g = self.g.get(ctor)?;
+        if g.value.is_some() || g.builtin.is_some() {
+            return None;
+        }
+        Some(ctor.clone())
+    }
+
     fn run_side_conditions(&self, c: &Ctx, t: &Term) -> Result<(), String> {
         if self.trusted {
             return Ok(());
@@ -2548,6 +2620,8 @@ pub fn elaborate(
                     // the matched `hcomp` was). Path endpoint checks still run.
                     k.trusted = true;
                     let rhs_e = k.check(&c, &rhs, &cur)?;
+                    k.trusted = false;
+                    k.check_rule_boundary(&name, &c, &pats, &rhs_e)?;
                     Ok((pats, rhs_e))
                 })()
                 .map_err(|e| format!("in rule `{}`: {}", name, e));
@@ -2624,6 +2698,38 @@ fn binder_name(scope: &Scope, binder: &str, mode: Mode) -> String {
             name
         }
         _ => format!("#{}", scope.len()),
+    }
+}
+
+fn papp_holes(t: &Term, out: &mut Vec<String>) {
+    match t {
+        Term::PApp { path, arg, .. } => {
+            papp_holes(path, out);
+            match &**arg {
+                Term::Hole(h) => {
+                    if !out.contains(h) {
+                        out.push(h.clone());
+                    }
+                }
+                other => papp_holes(other, out),
+            }
+        }
+        Term::App(f, a) | Term::Eq(f, a) => {
+            papp_holes(f, out);
+            papp_holes(a, out);
+        }
+        Term::Lambda { body, .. } => papp_holes(body, out),
+        Term::Ascribe(t, _) => papp_holes(t, out),
+        Term::Pair { fst, snd, .. } => {
+            papp_holes(fst, out);
+            papp_holes(snd, out);
+        }
+        Term::Sys(bs) => {
+            for (_, b) in bs {
+                papp_holes(b, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3320,5 +3426,109 @@ mod tests {
             k.disp(&v),
             "\\ i . hcomp Nat (\\ j . [ i = 0 |-> zero, i = 1 |-> p j ]) zero"
         );
+    }
+
+    const TRUNC: &str = "axiom Nat : Type; \
+         axiom zero : Nat; \
+         axiom succ : Nat -> Nat; \
+         axiom Trunc : Type -> Type; \
+         axiom tin : forall A : Type. A -> Trunc A; \
+         axiom squash : forall A : Type. forall x : Trunc A. forall y : Trunc A. x = y; \
+         let isProp : Type -> Type := \\A. forall x : A. forall y : A. x = y; \
+         axiom Trunc_rec : forall A : Type. forall B : Type. isProp B -> (A -> B) -> Trunc A -> B;";
+
+    const QUOT: &str = "let isSet : Type -> Type := \\A. forall x : A. forall y : A. \
+             forall p : x = y. forall q : x = y. p = q; \
+         axiom Quot : forall A : Type. (A -> A -> Type) -> Type; \
+         axiom class : forall A : Type. forall R : A -> A -> Type. A -> Quot A R; \
+         axiom eq : forall A : Type. forall R : A -> A -> Type. \
+             forall a : A. forall b : A. R a b -> class A R a = class A R b; \
+         axiom qsquash : forall A : Type. forall R : A -> A -> Type. isSet (Quot A R); \
+         axiom Quot_rec : forall A : Type. forall R : A -> A -> Type. forall B : Type. \
+             isSet B -> forall f : A -> B. \
+             (forall a : A. forall b : A. R a b -> f a = f b) -> Quot A R -> B;";
+
+    const QUOT_CLASS: &str = "rule Quot_rec ?A ?R ?B ?sB ?f ?feq (class ?A ?R ?a) := f a;";
+    const QUOT_EQ: &str = "rule Quot_rec ?A ?R ?B ?sB ?f ?feq (eq ?A ?R ?a ?b ?r ?i) := feq a b r i;";
+
+    fn eval_src(k: &Kernel, src: &str) -> Rc<V> {
+        let t = crate::tt::TermParser::new().parse(Lexer::new(src)).expect("parses");
+        let (t_e, _) = k.infer(&Ctx::new(), &t).expect("checks");
+        k.eval(&Env::default(), &t_e)
+    }
+
+    #[test]
+    fn boundary_check_trunc() {
+        kernel(&format!(
+            "{TRUNC} rule Trunc_rec ?A ?B ?h ?f (tin ?A ?a) := f a; \
+             rule Trunc_rec ?A ?B ?h ?f (squash ?A ?x ?y ?j) := \
+                 h (Trunc_rec A B h f x) (Trunc_rec A B h f y) j;"
+        ));
+        let e = fails(&format!(
+            "{TRUNC} axiom bad_rec : forall A : Type. (A -> Nat) -> Trunc A -> Nat; \
+             rule bad_rec ?A ?f (tin ?A ?a) := f a; \
+             rule bad_rec ?A ?f (squash ?A ?x ?y ?j) := zero;"
+        ));
+        assert!(e.contains("in rule `bad_rec`: boundary mismatch at `j = 0`"), "{e}");
+        assert!(e.contains("rule gives `zero`"), "{e}");
+    }
+
+    #[test]
+    fn boundary_check_two_dimensional() {
+        kernel(&format!(
+            "{QUOT} {QUOT_CLASS} {QUOT_EQ} \
+             rule Quot_rec ?A ?R ?B ?sB ?f ?feq (qsquash ?A ?R ?x ?y ?p ?q ?i ?j) := \
+                 sB (Quot_rec A R B sB f feq x) (Quot_rec A R B sB f feq y) \
+                    (\\k. Quot_rec A R B sB f feq (p k)) (\\k. Quot_rec A R B sB f feq (q k)) i j;"
+        ));
+        let e = fails(&format!(
+            "{QUOT} {QUOT_CLASS} {QUOT_EQ} \
+             rule Quot_rec ?A ?R ?B ?sB ?f ?feq (qsquash ?A ?R ?x ?y ?p ?q ?i ?j) := \
+                 hcomp B (\\k. [i = 0 |-> Quot_rec A R B sB f feq (p j), \
+                                i = 1 |-> Quot_rec A R B sB f feq (q j)]) \
+                     (Quot_rec A R B sB f feq (p j));"
+        ));
+        assert!(e.contains("boundary mismatch at `j = 0`"), "{e}");
+    }
+
+    #[test]
+    fn boundary_check_wants_point_rules_first() {
+        let e = fails(&format!("{QUOT} {QUOT_EQ}"));
+        assert!(e.contains("boundary mismatch at `i = 0`"), "{e}");
+        assert!(e.contains("(declare the rule for `class` first)"), "{e}");
+    }
+
+    #[test]
+    fn path_application_patterns_match() {
+        let g = kernel(&format!(
+            "{TRUNC} rule Trunc_rec ?A ?B ?h ?f (tin ?A ?a) := f a; \
+             rule Trunc_rec ?A ?B ?h ?f (squash ?A ?x ?y ?j) := \
+                 h (Trunc_rec A B h f x) (Trunc_rec A B h f y) j; \
+             axiom x : Trunc Nat; axiom y : Trunc Nat; axiom r : I;"
+        ));
+        let k = Kernel::new(&g);
+        let pat = &g.get("Trunc_rec").unwrap().rules[1].patterns[4];
+        let mut binds = Vec::new();
+        let v = eval_src(&k, "squash Nat x y r");
+        assert!(k.match_elim(pat, &Elim::App(v), &mut binds, &[]));
+        let j = binds.iter().find(|(n, _)| n.starts_with("j@")).expect("binds j");
+        assert!(k.conv(&j.1, &rigid("r")));
+        let mut binds = Vec::new();
+        let v = eval_src(&k, "tin Nat zero");
+        assert!(!k.match_elim(pat, &Elim::App(v), &mut binds, &[]));
+    }
+
+    #[test]
+    fn top_level_path_pattern_fires_at_variable() {
+        let g = kernel(
+            "axiom Nat : Type; axiom zero : Nat; \
+             axiom S : Type; axiom base : S; axiom loop : base = base; \
+             axiom g : S -> Nat; \
+             rule g base := zero; \
+             rule g (loop ?j) := zero; \
+             axiom k : I;",
+        );
+        let k = Kernel::new(&g);
+        assert_eq!(k.nf(&eval_src(&k, "g (loop k)")), "zero");
     }
 }

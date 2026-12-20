@@ -1,0 +1,11 @@
+// expect: boundary mismatch
+axiom Nat  : Type;
+axiom zero : Nat;
+axiom succ : Nat -> Nat;
+axiom Trunc  : Type -> Type;
+axiom tin    : forall A : Type. A -> Trunc A;
+axiom squash : forall A : Type. forall x : Trunc A. forall y : Trunc A. x = y;
+axiom bad_rec : forall A : Type. (A -> Nat) -> Trunc A -> Nat;
+rule bad_rec ?A ?f (tin ?A ?a) := f a;
+// A path constructor sent to a constant: wrong at both endpoints.
+rule bad_rec ?A ?f (squash ?A ?x ?y ?j) := zero;
